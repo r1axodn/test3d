@@ -1845,6 +1845,7 @@ function scriptForAdapter(ad) {
   return makeCatalogScript(ad);
 }
 function quizCmpScript() { return quizCmp.side === 'mine' ? quizCmp.mine : state.round.script; }
+function quizCmpBounds(cs) { const t0 = Math.max(0, cs.tStart - 0.55); return { t0, t1: cs.tStart + cs.dur + 0.55 }; }
 function updateQuizCmpUI() {
   $('r-cmp-mine').classList.toggle('on', quizCmp.side === 'mine');
   $('r-cmp-truth').classList.toggle('on', quizCmp.side === 'truth');
@@ -1867,8 +1868,8 @@ function openQuizCmp() {
   const ad = r.choices.find((x) => x.key === state.last.answerKey) || r.pool.find((x) => x.key === state.last.answerKey);
   if (!ad || !ad.playable) return;
   quizCmp.on = true; quizCmp.auto = false; quizCmp.mineAd = ad; quizCmp.mine = scriptForAdapter(ad);
-  quizCmp.side = 'mine'; quizCmp.t = 0; quizCmp.rate = 0.25; quizCmp.playing = true;
-  quizCmp.t1 = quizCmp.mine.tStart + quizCmp.mine.dur + 0.85;
+  quizCmp.side = 'mine'; quizCmp.rate = 0.25; quizCmp.playing = true;
+  { const b = quizCmpBounds(quizCmp.mine); quizCmp.t = b.t0; quizCmp.t1 = b.t1; }
   $('r-cmp').hidden = false;
   $('r-cmp-mine').textContent = '내 선택 · ' + labelOfKey(state.last.answerKey);
   const sig = r.script.signal;
@@ -1892,7 +1893,8 @@ function closeQuizCmp() {
 }
 function setQuizCmpSide(side) {
   if (!quizCmp.on) return;
-  quizCmp.side = side; quizCmp.t = 0; quizCmp.playing = true; quizCmp.auto = false;
+  quizCmp.side = side; quizCmp.playing = true; quizCmp.auto = false;
+  const b = quizCmpBounds(quizCmpScript()); quizCmp.t = b.t0; quizCmp.t1 = b.t1;
   applyQuizCmpView(); updateQuizCmpUI();
 }
 
@@ -1945,9 +1947,9 @@ function tickQuiz(dt) {
       if (quizCmp.t >= quizCmp.t1) {
         if (quizCmp.auto) {
           quizCmp.side = quizCmp.side === 'mine' ? 'truth' : 'mine';
-          quizCmp.t = 0;
+          const b = quizCmpBounds(quizCmpScript()); quizCmp.t = b.t0; quizCmp.t1 = b.t1;
           applyQuizCmpView(); updateQuizCmpUI();
-        } else quizCmp.t = 0;
+        } else quizCmp.t = quizCmpBounds(cs).t0;
       }
     }
     const tt2 = quizCmp.t;
@@ -2652,7 +2654,7 @@ function wireEvents() {
   $('r-cmp-close').addEventListener('click', closeQuizCmp);
   $('r-cmp-mine').addEventListener('click', () => setQuizCmpSide('mine'));
   $('r-cmp-truth').addEventListener('click', () => setQuizCmpSide('truth'));
-  $('r-cmp-auto').addEventListener('click', () => { if (!quizCmp.on) return; quizCmp.auto = !quizCmp.auto; quizCmp.t = 0; quizCmp.playing = true; updateQuizCmpUI(); });
+  $('r-cmp-auto').addEventListener('click', () => { if (!quizCmp.on) return; quizCmp.auto = !quizCmp.auto; quizCmp.playing = true; updateQuizCmpUI(); });
   $('btn-review').addEventListener('click', () => {
     if (!reviewAdapters().length) return;
     state.opts.scope = 'review'; $('opt-scope').value = 'review';
