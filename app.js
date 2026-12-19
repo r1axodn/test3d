@@ -175,7 +175,7 @@ function makeAdapt(it) {
 }
 
 async function loadData() {
-  const url = './data/signals-407.json?v=8';
+  const url = './data/signals-407.json?v=9';
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error('signals-407.json HTTP ' + res.status);
   const data = await res.json();
@@ -771,13 +771,15 @@ const DEFAULT_POLE = { L: [0.85, -1.0, 0.1], R: [-0.85, -1.0, 0.1] };
 
 function applyBody() {
   if (!bodyReady) return;
-  // 1) FK bones
+  // 1) FK bones (shoulder elevation is counter-rotated on the upper arm so the arm hangs instead of flaring out)
+  const shL = BODY_OUT.bones.LeftShoulder[2], shR = BODY_OUT.bones.RightShoulder[2];
   for (let i = 0; i < BONE_LIST.length; i++) {
     const name = BONE_LIST[i];
     const b = BONES[name]; if (!b) continue;
     const st = BODY_STANCE[name] || ZERO3;
     const d = BODY_OUT.bones[name];
-    _bEuler.set((st[0] + d[0]) * D2R, (st[1] + d[1]) * D2R, (st[2] + d[2]) * D2R, 'YXZ');
+    const comp = name === 'LeftArm' ? -shL : (name === 'RightArm' ? -shR : 0);
+    _bEuler.set((st[0] + d[0]) * D2R, (st[1] + d[1]) * D2R, (st[2] + d[2] + comp) * D2R, 'YXZ');
     _bq1.setFromEuler(_bEuler);
     b.quaternion.copy(bodyRestQ[name]).multiply(_bq1);
   }
