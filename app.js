@@ -837,6 +837,7 @@ function applyBody() {
   // 3) fingers
   applyFingers('L', BODY_OUT.curlL, BODY_OUT.handL ? BODY_OUT.handL.spec : null);
   applyFingers('R', BODY_OUT.curlR, BODY_OUT.handR ? BODY_OUT.handR.spec : null);
+  bodyRoot.updateMatrixWorld(true);
 }
 
 function solveHand(side, hs) {
@@ -955,6 +956,8 @@ function applyFingers(side, curl, spec) {
     _bq1.setFromEuler(_bEuler);
     b.quaternion.copy(bodyRestQ[fj.bone]).multiply(_bq1);
   }
+  const hb = BONES[side === 'L' ? 'LeftHand' : 'RightHand'];
+  if (hb) hb.updateWorldMatrix(false, true);   // 손끝 월드 좌표(가이드 접촉점) 최신화
 }
 
 // ═══════════════════════════════════════════════ v2.0 가이드 오버레이 (접촉점 · 궤적 · 이동점) ═══════════════════════════════════════════════
