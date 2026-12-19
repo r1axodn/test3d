@@ -1108,20 +1108,15 @@ function initThree() {
     });
 
     root.updateMatrixWorld(true);
+    const wanted = new Set([...BONE_LIST, ...FINGER_JOINTS.map((f) => f.bone), 'LeftEye', 'RightEye', 'HeadTop_End']);
     root.traverse((o) => {
-      if (!o.isBone) return;
+      if (!o.name) return;
       const nm = o.name.includes(':') ? o.name.split(':').pop() : o.name;
+      if (!wanted.has(nm) || BONES[nm]) return;
       BONES[nm] = o;
       bodyRestQ[nm] = o.quaternion.clone();
       bodyRestPos[nm] = o.position.clone();
     });
-    // some glTF nodes may be named without isBone flag — fall back to name lookup
-    for (const nm of [...BONE_LIST, ...FINGER_JOINTS.map((f) => f.bone), 'LeftEye', 'RightEye', 'HeadTop_End']) {
-      if (!BONES[nm]) {
-        const o = root.getObjectByName('mixamorig:' + nm) || root.getObjectByName(nm);
-        if (o) { BONES[nm] = o; bodyRestQ[nm] = o.quaternion.clone(); bodyRestPos[nm] = o.position.clone(); }
-      }
-    }
     if (!BONES.Hips || !BONES.Head || !BONES.LeftArm) { failLoad('전신 3D 모델에서 뼈대를 찾지 못했습니다.'); return; }
     BONES.Hips.getWorldPosition(bodyRestHipsPos);
     if (BONES.Hips.parent) { const ws = new THREE.Vector3(); BONES.Hips.parent.getWorldScale(ws); bodyHipsUnit = ws.y || 1; }
