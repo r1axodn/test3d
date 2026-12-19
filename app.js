@@ -305,7 +305,7 @@ function makeScript(seed, opts) {
     if (rc.jawSway) sc.jawSway = { amp: rc.jawSway.amp * hmul, cycles: rc.jawSway.cycles };
     let dur;
     if (rc.dur == null) dur = 0.3 + rng() * 0.5;                    // core 16: as before
-    else dur = clamp(rc.dur, 0.3, 0.8) * (0.9 + rng() * 0.2);       // 407: 0.3~0.8s micro window
+    else dur = clamp(clamp(rc.dur, 0.3, 0.8) * (0.9 + rng() * 0.2), 0.3, 0.8);  // 407: 0.3~0.8s micro window
     if (rc.blinks) {
       const b = rc.blinks;
       const span = (b.count - 1) * (b.dur + b.gap) + b.dur;
