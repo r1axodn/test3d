@@ -347,7 +347,7 @@ function initThree() {
 
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.92;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   scene = new THREE.Scene();
@@ -358,18 +358,18 @@ function initThree() {
   rig = new THREE.Group();
   scene.add(rig);
 
-  const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.35);
+  const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.28);
   scene.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff0dd, 2.6);
-  const fill = new THREE.DirectionalLight(0xb9cfe6, 0.7);
-  const rim = new THREE.DirectionalLight(0xd8e4ff, 1.8);
-  const bounce = new THREE.DirectionalLight(0xffe6d0, 0.35);
+  const key = new THREE.DirectionalLight(0xfff0dd, 2.1);
+  const fill = new THREE.DirectionalLight(0xb9cfe6, 0.5);
+  const rim = new THREE.DirectionalLight(0xd8e4ff, 2.4);
+  const bounce = new THREE.DirectionalLight(0xffe6d0, 0.25);
   for (const l of [key, fill, rim, bounce]) { scene.add(l); scene.add(l.target); }
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.45;
+  scene.environmentIntensity = 0.34;
   pmrem.dispose();
 
   controls = new OrbitControls(camera, canvas);
@@ -438,8 +438,8 @@ function initThree() {
       const fullW = w + PW, fullH = hh + BH;
       camera.aspect = fullW / fullH;
       camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
-      const targetH = (wide ? 0.56 : 0.42) * hh;
-      const targetW = (wide ? 0.60 : 0.64) * w;
+      const targetH = (wide ? 0.64 : 0.46) * hh;
+      const targetW = (wide ? 0.62 : 0.64) * w;
       const tanHalf = Math.tan(camera.fov * D2R / 2);
       const dH = headSize.y * fullH / (2 * tanHalf * targetH);
       const dW = headSize.x * fullH / (2 * tanHalf * targetW);
@@ -462,7 +462,7 @@ function initThree() {
     $('load').classList.add('hide');
     sceneReady = true;
   }, (ev) => {
-    if (ev && ev.total) $('load-text').textContent = `3D 얼굴 모델 준비 중… ${Math.round(ev.loaded / ev.total * 100)}%`;
+    if (ev && ev.total) $('load-text').textContent = `3D 얼굴 모델 준비 중… ${Math.min(99, Math.round(ev.loaded / ev.total * 100))}%`;
   }, (err) => {
     failLoad('3D 얼굴 모델을 불러오지 못했습니다. 네트워크 확인 후 새로고침해 주세요.');
     console.error(err && err.message ? err.message : err);
@@ -883,7 +883,7 @@ function boot() {
     state, IDX, SIGNALS,
     get N() { return N; },
     get names() { return NAME_OF.slice(); },
-    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null }; },
+    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null, headSize: [headSize.x, headSize.y, headSize.z], headCenter: [headCenter.x, headCenter.y, headCenter.z], camera: camera ? camera.position.toArray() : null }; },
   };
 }
 
