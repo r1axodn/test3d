@@ -2476,7 +2476,7 @@ function layoutClip() {
   }
   wrap.style.bottom = bottom + 'px';
   wrap.style.right = right + 'px';
-  wrap.style.top = window.innerWidth >= 900 ? '46px' : '0px';
+  wrap.style.top = '0px';
 }
 function hideClip() {
   const wrap = $('clip-wrap'); if (wrap) wrap.hidden = true;
