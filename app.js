@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { MeshoptDecoder } from 'three/addons/loaders/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ─────────────────────────────────────────────── helpers
@@ -13,6 +13,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, k) => a + (b - a) * k;
 const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 const f2 = (v) => (Math.round(v * 100) / 100).toFixed(2);
+const sgn1 = (v) => (v > 0 ? '+' : '');
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -83,7 +84,8 @@ const SIGNALS = [
     recipe: { mouthLowerDown_L: 0.88, mouthLowerDown_R: 0.88, mouthFrown_L: 0.2, mouthFrown_R: 0.2 } },
 ];
 const SIGNAL_BY_ID = Object.fromEntries(SIGNALS.map((s) => [s.id, s]));
-const NOISE_KO = { blink: '단순 눈 깜빡임', gaze: '시선 이동', head: '고개 움직임', nothing: '아무 변화 없음' };
+const NOISE_KO = { blink: '단순 눈 깜빡임', gaze: '시선 이동', head: '고개 움직임', nothing: '아무 변화 없음',
+  sway: '무게중심 이동', breath: '호흡 변화', shift: '몸 자세 변화' };
 
 const LAB_PRESETS = [
   { name: '억제된 분노', vals: { browDown_L: 0.35, browDown_R: 0.35, eyeSquint_L: 0.25, eyeSquint_R: 0.25, mouthPress_L: 0.4, mouthPress_R: 0.4, jawForward: 0.12 } },
@@ -104,18 +106,21 @@ const LAB_GROUPS = [
 ];
 
 // ─────────────────────────────────────────────── 407 signal catalog (data/signals-407.json)
-const STATUS_KO = { direct: '3D 구현', partial: '부분 구현', needs_extra: '추가 요소 필요', needs_body: '전신 필요' };
-const STATUS_TAG = { direct: '3D 구현', partial: '부분', needs_extra: '추가 요소', needs_body: '전신' };
+const STATUS_KO = { direct: '얼굴 3D 구현', partial: '얼굴 3D 부분 구현', body_direct: '전신 3D 구현', body_partial: '전신 3D 부분 구현', needs_extra: '추가 요소 필요' };
+const STATUS_TAG = { direct: '얼굴 3D', partial: '얼굴 부분', body_direct: '전신 3D', body_partial: '전신 부분', needs_extra: '추가 요소' };
 const FACE_PARTS = ['머리', '이마', '눈썹', '눈', '귀', '코', '입', '입술', '뺨·턱', '아래턱', '얼굴'];
+const BODY_PARTS = ['목', '어깨', '팔', '손', '가슴·몸통', '골반·엉덩이', '다리', '발'];
+const BODY_CAM_KO = { full: '전신', upper: '상반신', hands: '손·몸통', head_touch: '얼굴 접촉', lower: '하체', feet: '발' };
+const CAM_PRESETS = ['upper', 'hands', 'head_touch', 'full', 'lower', 'feet'];
 
 let FACE_DATA = null;
 let ALL = [];            // every 001~407 item adapted for catalog
 let ALL_BY_NUM = {};
-let ADAPT_POOL = [];     // direct + partial items (playable)
+let ADAPT_POOL = [];     // face direct + partial (kept for compatibility)
 
 const CORE_ADAPT = SIGNALS.map((sig) => ({
   key: 'core:' + sig.id, core: sig, num: null, part: '핵심', name: sig.name, emo: sig.emo, hint: sig.hint,
-  status: 'direct', statusKo: '3D 구현', note: '', gain: sig.gain || 1,
+  status: 'direct', statusKo: '3D 구현', note: '', gain: sig.gain || 1, model: 'face',
   getRecipe(side) {
     const bs = typeof sig.recipe === 'function' ? sig.recipe(side) : sig.recipe;
     return { bs, head: null, gaze: null, gazeHold: false, gazeOsc: null, jawSway: null, blinks: null, osc: null,
@@ -158,15 +163,19 @@ function prepItemRecipe(it, side) {
 }
 
 function makeAdapt(it) {
+  const isBody = it.status === 'body_direct' || it.status === 'body_partial';
   return {
     key: 'item:' + it.num, item: it, num: it.num, part: it.part, name: it.title, emo: it.part, hint: it.summary,
     status: it.status, statusKo: STATUS_KO[it.status], note: it.note || '', gain: 1,
+    model: isBody ? 'body' : (it.status === 'direct' || it.status === 'partial' ? 'face' : null),
+    bodyRecipe: isBody ? it.recipe : null,
+    playable: isBody || (it.status === 'direct' || it.status === 'partial'),
     getRecipe(side) { return prepItemRecipe(it, side); },
   };
 }
 
 async function loadData() {
-  const url = './data/signals-407.json?v=6';
+  const url = './data/signals-407.json?v=8';
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error('signals-407.json HTTP ' + res.status);
   const data = await res.json();
@@ -191,18 +200,19 @@ const state = {
   stats: { n: 0, ok: 0, wrong: 0, miss: 0, rtSum: 0, rtN: 0 },
   lab: { intensity: 1.0, values: null, showAll: false },
   idle: null,
+  bodyIdle: null,
   clockTime: 0,
 };
 
 const cat = {
-  open: null, script: null, t: 0, t0: 0, t1: 0, rate: 1, playing: false,
+  open: null, script: null, bodyScript: null, t: 0, t0: 0, t1: 0, rate: 1, playing: false,
   filter: { q: '', part: '전체', status: '전체' }, seq: [],
 };
 
 function loadStats() { try { const o = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (o && typeof o.n === 'number') Object.assign(state.stats, o); } catch (e) { /* ignore */ } }
 function saveStats() { try { localStorage.setItem(SKEY, JSON.stringify(state.stats)); } catch (e) { /* ignore */ } }
 
-// ─────────────────────────────────────────────── model / scene globals
+// ─────────────────────────────────────────────── face model / scene globals
 let IDX = {};
 let NAME_OF = [];
 let N = 0;
@@ -215,8 +225,9 @@ let renderer = null, scene = null, camera = null, controls = null;
 let frameCamera = () => {};
 
 const POSE = { gx: 0, gy: 0, hx: 0, hy: 0, hz: 0 };
+const view = { mode: 'face', cam: 'full' };
 
-// ─────────────────────────────────────────────── script generation
+// ─────────────────────────────────────────────── face script generation
 function envU(u, a, r) {
   if (u <= 0 || u >= 1) return 0;
   if (u < a) return smooth(u / a);
@@ -270,12 +281,12 @@ function makeIdleScript() {
   return sc;
 }
 
-function makeScript(seed, opts) {
+function makeFaceScript(seed, opts) {
   const rng = mulberry32(seed);
   const isNoise = rng() < opts.noiseRate;
   const tStart = 2.0 + rng() * 1.8;
   const sc = {
-    seed, kind: 'signal', noise: null, signal: null, side: 'L', weights: [],
+    seed, model: 'face', kind: 'signal', noise: null, signal: null, side: 'L', weights: [],
     tStart, dur: 0.5, deadline: 0, eblinks: [],
     gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 }, signalHead: null,
     gazeHold: false, gazeOsc: null, jawSway: null, osc: null, attack: null, decay: null,
@@ -366,7 +377,7 @@ function makeCatalogScript(ad) {
   }
   const tStart = 0.45;
   const sc = {
-    seed, kind: 'signal', noise: null, signal: ad, side: 'L', weights, tStart, dur: rc.dur, deadline: 0,
+    seed, model: 'face', kind: 'signal', noise: null, signal: ad, side: 'L', weights, tStart, dur: rc.dur, deadline: 0,
     eblinks: [], gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 }, signalHead: null,
     gazeHold: rc.gazeHold, gazeOsc: rc.gazeOsc, jawSway: rc.jawSway, osc: rc.osc, attack: rc.attack, decay: rc.decay,
     blinks: [], gazeSegs: [], asym: [], head: { yaw: 0, pitch: 0, roll: 0 }, breath: [rng() * TAU, rng() * TAU, rng() * TAU],
@@ -391,7 +402,7 @@ function makeCatalogScript(ad) {
   return sc;
 }
 
-// ─────────────────────────────────────────────── deterministic pose evaluation
+// ─────────────────────────────────────────────── deterministic face pose evaluation
 function evaluateScript(sc, t, out) {
   out.fill(0);
   for (let i = 0; i < sc.asym.length; i++) out[sc.asym[i][0]] += sc.asym[i][1];
@@ -480,7 +491,7 @@ function evaluateScript(sc, t, out) {
   return POSE;
 }
 
-// ─────────────────────────────────────────────── pose → model
+// ─────────────────────────────────────────────── face pose → model
 const _euler = new THREE.Euler();
 const _qYaw = new THREE.Quaternion();
 const _qPitch = new THREE.Quaternion();
@@ -502,8 +513,438 @@ function applyPose(w, pose) {
   }
 }
 
-// ─────────────────────────────────────────────── three.js setup
+// ═══════════════════════════════════════════════ FULL-BODY RIG (Xbot · Mixamo skeleton) ═══════════════════════════════════════════════
+// Rest pose is a T-pose with identity bone rotations: local axes = rest-world axes (+X = character's left, +Y up, +Z forward).
+const BONE_LIST = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head',
+  'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
+  'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase'];
+const BODY_STANCE = {
+  Spine: [2, 0, 0], Spine1: [1, 0, 0], Neck: [2, 0, 0], Head: [-2, 0, 0],
+  LeftArm: [0, 4, -70], RightArm: [0, -4, 70],
+  LeftForeArm: [0, -14, 0], RightForeArm: [0, 14, 0],
+  LeftUpLeg: [0, 0, 3], RightUpLeg: [0, 0, -3],
+};
+const STANCE_CURL = 0.24;
+
+// Anchors: [bone, rest-world x, y, z] in metres (rest T-pose, facing +Z)
+const BODY_ANCHORS_RAW = {
+  forehead: ['Head', 0, 1.715, 0.085],
+  templeL: ['Head', 0.068, 1.69, 0.045], templeR: ['Head', -0.068, 1.69, 0.045],
+  browL: ['Head', 0.036, 1.684, 0.094], browR: ['Head', -0.036, 1.684, 0.094],
+  eyeL: ['Head', 0.031, 1.661, 0.102], eyeR: ['Head', -0.031, 1.661, 0.102],
+  cheekL: ['Head', 0.056, 1.626, 0.086], cheekR: ['Head', -0.056, 1.626, 0.086],
+  nose: ['Head', 0, 1.644, 0.125],
+  philtrum: ['Head', 0, 1.62, 0.112],
+  mouth: ['Head', 0, 1.598, 0.102],
+  lipL: ['Head', 0.02, 1.598, 0.102], lipR: ['Head', -0.02, 1.598, 0.102],
+  chin: ['Head', 0, 1.552, 0.086],
+  jawL: ['Head', 0.05, 1.572, 0.058], jawR: ['Head', -0.05, 1.572, 0.058],
+  underChin: ['Head', 0, 1.536, 0.06],
+  earL: ['Head', 0.097, 1.64, 0.002], earR: ['Head', -0.097, 1.64, 0.002],
+  backHead: ['Head', 0, 1.665, -0.085],
+  headTop: ['Head', 0, 1.782, 0.012],
+  crown: ['Head', 0, 1.75, -0.05],
+  behindHeadL: ['Head', 0.06, 1.685, -0.10], behindHeadR: ['Head', -0.06, 1.685, -0.10],
+  nape: ['Neck', 0, 1.52, -0.065],
+  neckFront: ['Neck', 0, 1.50, 0.048],
+  neckSideL: ['Neck', 0.054, 1.505, 0.004], neckSideR: ['Neck', -0.054, 1.505, 0.004],
+  neckBack: ['Neck', 0, 1.51, -0.065],
+  throat: ['Neck', 0, 1.475, 0.05],
+  sternum: ['Spine2', 0, 1.405, 0.086],
+  collarL: ['Spine2', 0.055, 1.43, 0.04], collarR: ['Spine2', -0.055, 1.43, 0.04],
+  chest: ['Spine2', 0, 1.31, 0.112],
+  chestL: ['Spine2', 0.075, 1.30, 0.098], chestR: ['Spine2', -0.075, 1.30, 0.098],
+  crossR: ['Spine2', -0.19, 1.30, 0.12], crossL: ['Spine2', 0.19, 1.285, 0.14],
+  oppShoulderR: ['Spine2', -0.17, 1.43, 0.02], oppShoulderL: ['Spine2', 0.17, 1.43, 0.02],
+  oppArmR: ['Spine2', -0.21, 1.36, 0.03], oppArmL: ['Spine2', 0.21, 1.36, 0.03],
+  belly: ['Spine', 0, 1.12, 0.115],
+  waistL: ['Spine', 0.115, 1.10, 0.07], waistR: ['Spine', -0.115, 1.10, 0.07],
+  hipL: ['Hips', 0.168, 1.02, 0.025], hipR: ['Hips', -0.168, 1.02, 0.025],
+  pocketL: ['Hips', 0.135, 0.965, 0.085], pocketR: ['Hips', -0.135, 0.965, 0.085],
+  groin: ['Hips', 0, 0.99, 0.07],
+  backL: ['Hips', 0.085, 1.01, -0.10], backR: ['Hips', -0.085, 1.01, -0.10],
+  thighL: ['LeftUpLeg', 0.10, 0.80, 0.065], thighR: ['RightUpLeg', -0.10, 0.80, 0.065],
+  thighSideL: ['LeftUpLeg', 0.135, 0.80, 0.02], thighSideR: ['RightUpLeg', -0.135, 0.80, 0.02],
+  kneeL: ['LeftLeg', 0.088, 0.53, 0.07], kneeR: ['RightLeg', -0.088, 0.53, 0.07],
+  shinL: ['LeftLeg', 0.086, 0.30, 0.05], shinR: ['RightLeg', -0.086, 0.30, 0.05],
+  ankleL: ['LeftFoot', 0.084, 0.10, 0.012], ankleR: ['RightFoot', -0.084, 0.10, 0.012],
+  toeL: ['LeftToeBase', 0.082, 0.03, 0.10], toeR: ['RightToeBase', -0.082, 0.03, 0.10],
+};
+const BODY_ANCHORS = {};   // filled after the model loads: { boneName, local: Vector3 }
+
+// body model globals
+let bodyRoot = null, bodyReady = false, BONES = {}, bodyRestQ = {}, bodyRestPos = {};
+let bodyRestHipsPos = new THREE.Vector3();
+let bodyHipsUnit = 1;   // world units per Hips-local unit (Xbot root scale 0.01)
+let dbgPose = null;
+const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'];
+const FINGER_PREFIX = { L: 'LeftHand', R: 'RightHand' };
+const FINGER_JOINTS = [];
+for (const side of ['L', 'R']) for (const fn of FINGER_NAMES) for (let j = 1; j <= 3; j++) FINGER_JOINTS.push({ side, fn, bone: FINGER_PREFIX[side] + fn + j, j });
+const ZERO3 = [0, 0, 0];
+
+function initBodyAnchors() {
+  for (const [name, raw] of Object.entries(BODY_ANCHORS_RAW)) {
+    const [boneName, x, y, z] = raw;
+    const b = BONES[boneName];
+    if (!b) continue;
+    const bp = new THREE.Vector3(); b.getWorldPosition(bp);
+    const bq = new THREE.Quaternion(); b.getWorldQuaternion(bq);
+    const local = new THREE.Vector3(x, y, z).sub(bp).applyQuaternion(bq.clone().invert());
+    BODY_ANCHORS[name] = { bone: boneName, local };
+  }
+}
+
+// body pose out buffer
+const BODY_OUT = {
+  bones: {}, hips: [0, 0, 0],
+  handL: null, handR: null, curlL: STANCE_CURL, curlR: STANCE_CURL,
+};
+for (const b of BONE_LIST) BODY_OUT.bones[b] = [0, 0, 0];
+
+function makeBodyBase(rng) {
+  return {
+    breathRate: 0.21 + rng() * 0.08,
+    breathAmp: 1.0 + rng() * 0.8,
+    breathPhase: rng() * TAU,
+    swayRate: 0.06 + rng() * 0.035,
+    swayAmp: 0.004 + rng() * 0.004,
+    swayDeg: 0.5 + rng() * 0.5,
+    swayPhase: rng() * TAU,
+    headRate: 0.05 + rng() * 0.03,
+    headDrift: 0.6 + rng() * 0.5,
+    hp1: rng() * TAU, hp2: rng() * TAU, hp3: rng() * TAU,
+  };
+}
+
+function makeBodyIdle() {
+  const rng = mulberry32(20261220);
+  return { kind: 'idle', noise: null, signal: null, recipe: null, o: null, base: makeBodyBase(rng), k: 1, tStart: 999, dur: 0.1, atk: 0.3, dec: 0.3, cam: 'full' };
+}
+
+function makeBodyCatalogScript(ad) {
+  const seed = ((parseInt(ad.num, 10) * 2246822519) >>> 0);
+  const rng = mulberry32(seed);
+  const rc = ad.bodyRecipe || ad.item.recipe;
+  const tStart = 0.4;
+  return {
+    seed, model: 'body', kind: 'signal', noise: null, signal: ad, recipe: rc, o: rc.o || null, k: 1,
+    tStart, dur: rc.dur, atk: rc.atk, dec: rc.dec, cam: rc.cam || 'upper', base: makeBodyBase(rng), deadline: 0,
+  };
+}
+
+function makeBodyScript(seed, opts) {
+  const rng = mulberry32(seed);
+  const isNoise = rng() < opts.noiseRate;
+  const tStart = 2.0 + rng() * 1.8;
+  const base = makeBodyBase(rng);
+  const sc = {
+    seed, model: 'body', kind: 'signal', noise: null, signal: null, recipe: null, o: null, k: 1,
+    tStart, dur: 1.4, atk: 0.3, dec: 0.32, cam: 'upper', base, deadline: 0,
+  };
+  if (!isNoise) {
+    const sig = opts.pool[Math.floor(rng() * opts.pool.length)];
+    const rc = sig.bodyRecipe;
+    const jit = 0.9 + rng() * 0.2;
+    sc.signal = sig;
+    sc.recipe = rc;
+    sc.k = clamp(0.55 + opts.intensity * 1.4, 0.6, 1.2) * jit;   // 0.30 → ~0.97 (near full strength)
+    sc.dur = clamp(rc.dur * (0.92 + rng() * 0.16), 0.5, 3.2);
+    sc.atk = rc.atk; sc.dec = rc.dec;
+    sc.cam = rc.cam || 'upper';
+    sc.o = rc.o || null;
+    sc.deadline = tStart + sc.dur + 2.1;
+  } else {
+    const r = rng();
+    const noise = r < 0.28 ? 'sway' : r < 0.54 ? 'breath' : r < 0.78 ? 'head' : 'nothing';
+    sc.kind = 'noise'; sc.noise = noise;
+    if (noise === 'sway') { sc.dur = 0.8 + rng() * 0.5; sc.ampN = 0.03 + rng() * 0.025; sc.cam = 'full'; }
+    else if (noise === 'breath') { sc.dur = 1.0 + rng() * 0.5; sc.ampN = 2.2 + rng() * 1.4; sc.cam = 'upper'; }
+    else if (noise === 'head') { sc.dur = 0.6 + rng() * 0.4; sc.ampN = 8 + rng() * 8; sc.cam = 'upper'; }
+    else { sc.dur = 0.5; sc.cam = 'upper'; }
+    sc.deadline = tStart + sc.dur + 2.1;
+  }
+  return sc;
+}
+
+function makeScript(seed, opts) {
+  const pool = opts.pool;
+  const facePool = pool.filter((s) => s.model === 'face');
+  const bodyPool = pool.filter((s) => s.model === 'body');
+  if (facePool.length && !bodyPool.length) return makeFaceScript(seed, { ...opts, pool: facePool });
+  if (bodyPool.length && !facePool.length) return makeBodyScript(seed, { ...opts, pool: bodyPool });
+  // mixed: pick the model by pool proportion, then build that model's script
+  const pick = mulberry32((seed ^ 0x5bd1e995) >>> 0)();
+  if (pick < bodyPool.length / pool.length) return makeBodyScript(seed, { ...opts, pool: bodyPool });
+  return makeFaceScript(seed, { ...opts, pool: facePool });
+}
+
+// body pose evaluation (deterministic in t)
+function evaluateBody(sc, t) {
+  const out = BODY_OUT;
+  for (let i = 0; i < BONE_LIST.length; i++) { const b = out.bones[BONE_LIST[i]]; b[0] = 0; b[1] = 0; b[2] = 0; }
+  out.hips[0] = 0; out.hips[1] = 0; out.hips[2] = 0;
+  out.handL = null; out.handR = null; out.curlL = STANCE_CURL; out.curlR = STANCE_CURL;
+
+  const bs = sc.base;
+  // baseline: breathing, weight sway, slow head drift
+  const br = Math.sin(TAU * bs.breathRate * t + bs.breathPhase);
+  out.bones.Spine2[0] += bs.breathAmp * br;
+  out.bones.LeftShoulder[2] += bs.breathAmp * 0.7 * br;
+  out.bones.RightShoulder[2] -= bs.breathAmp * 0.7 * br;
+  out.bones.Neck[0] -= bs.breathAmp * 0.35 * br;
+  const sw = Math.sin(TAU * bs.swayRate * t + bs.swayPhase);
+  out.hips[0] += bs.swayAmp * sw;
+  out.bones.Hips[2] += bs.swayDeg * sw;
+  out.bones.Spine[2] -= bs.swayDeg * 0.5 * sw;
+  out.bones.Head[2] += bs.swayDeg * 0.4 * sw;
+  out.bones.Head[0] += bs.headDrift * Math.sin(TAU * bs.headRate * t + bs.hp1);
+  out.bones.Head[1] += bs.headDrift * 0.8 * Math.sin(TAU * bs.headRate * 0.7 * t + bs.hp2);
+  out.bones.Head[2] += bs.headDrift * 0.5 * Math.sin(TAU * bs.headRate * 1.3 * t + bs.hp3);
+
+  let ev = 0, u = 0;
+  if (t >= sc.tStart && t <= sc.tStart + sc.dur) {
+    u = (t - sc.tStart) / sc.dur;
+    ev = envU(u, clamp(sc.atk, 0.04, 0.48), clamp(sc.dec, 0.04, 0.48));
+  }
+  if (ev <= 0) return out;
+
+  if (sc.kind === 'signal' && sc.recipe) {
+    const rc = sc.recipe;
+    const k = sc.k;
+    const kh = clamp(k * 1.12, 0, 1);
+    const ke = k * ev;
+    const b = rc.b || {};
+    for (const name in b) {
+      const dst = out.bones[name]; const d = b[name];
+      if (!dst) continue;
+      dst[0] += d[0] * ke; dst[1] += d[1] * ke; dst[2] += d[2] * ke;
+    }
+    if (rc.hips) { out.hips[0] += rc.hips[0] * ke; out.hips[1] += rc.hips[1] * ke; out.hips[2] += rc.hips[2] * ke; }
+    for (const side of ['L', 'R']) {
+      const hs = rc['h' + side];
+      if (!hs) continue;
+      const blend = clamp(ev * kh, 0, 1);
+      const off = [0, 0, 0];
+      if (hs.off) { off[0] = hs.off[0]; off[1] = hs.off[1]; off[2] = hs.off[2]; }
+      const entry = { spec: hs, off, blend };
+      if (side === 'L') { out.handL = entry; out.curlL = lerp(STANCE_CURL, hs.curl, blend); }
+      else { out.handR = entry; out.curlR = lerp(STANCE_CURL, hs.curl, blend); }
+    }
+    for (const o of (sc.o || [])) {
+      const s = o.w === 'abs' ? Math.abs(Math.sin(Math.PI * o.n * u)) : Math.sin(TAU * o.n * u);
+      const isHand = (o.k === 'hL' || o.k === 'hR');
+      const isHips = o.k === 'hips';
+      const val = o.amp * s * ev * (isHand || isHips ? kh : k);
+      if (isHips) { out.hips[0] += o.ax[0] * val; out.hips[1] += o.ax[1] * val; out.hips[2] += o.ax[2] * val; }
+      else if (isHand) {
+        const h = o.k === 'hL' ? out.handL : out.handR;
+        if (h) { h.off[0] += o.ax[0] * val; h.off[1] += o.ax[1] * val; h.off[2] += o.ax[2] * val; }
+      } else {
+        const dst = out.bones[o.k];
+        if (dst) { dst[0] += o.ax[0] * val; dst[1] += o.ax[1] * val; dst[2] += o.ax[2] * val; }
+      }
+    }
+  } else if (sc.kind === 'noise') {
+    if (sc.noise === 'sway') {
+      const e = ev * Math.sin(Math.PI * u);
+      out.hips[0] += sc.ampN * e; out.bones.Hips[2] += sc.ampN * 90 * e; out.bones.Spine[2] -= sc.ampN * 45 * e;
+      out.bones.Head[2] -= sc.ampN * 30 * e;
+    } else if (sc.noise === 'breath') {
+      const e = ev * Math.sin(TAU * 1.5 * u);
+      out.bones.Spine2[0] += sc.ampN * e; out.bones.LeftShoulder[2] += sc.ampN * 0.7 * e; out.bones.RightShoulder[2] -= sc.ampN * 0.7 * e;
+    } else if (sc.noise === 'head') {
+      const e = ev;
+      out.bones.Head[1] += sc.ampN * e; out.bones.Head[0] += sc.ampN * 0.35 * e; out.bones.Neck[1] += sc.ampN * 0.35 * e;
+    }
+  }
+  return out;
+}
+
+// ── body apply + two-bone arm IK ──
+const _bEuler = new THREE.Euler();
+const _bq1 = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bq3 = new THREE.Quaternion(), _bq4 = new THREE.Quaternion();
+const _bS = new THREE.Vector3(), _bE = new THREE.Vector3(), _bW = new THREE.Vector3(), _bAP = new THREE.Vector3();
+const _bT = new THREE.Vector3(), _bOff = new THREE.Vector3(), _bDir = new THREE.Vector3(), _bPole = new THREE.Vector3();
+const _bWork = new THREE.Vector3(), _bDes = new THREE.Vector3(), _bElbow = new THREE.Vector3(), _bClampT = new THREE.Vector3();
+const DEFAULT_POLE = { L: [0.85, -1.0, 0.1], R: [-0.85, -1.0, 0.1] };
+
+function applyBody() {
+  if (!bodyReady) return;
+  // 1) FK bones
+  for (let i = 0; i < BONE_LIST.length; i++) {
+    const name = BONE_LIST[i];
+    const b = BONES[name]; if (!b) continue;
+    const st = BODY_STANCE[name] || ZERO3;
+    const d = BODY_OUT.bones[name];
+    _bEuler.set((st[0] + d[0]) * D2R, (st[1] + d[1]) * D2R, (st[2] + d[2]) * D2R, 'YXZ');
+    _bq1.setFromEuler(_bEuler);
+    b.quaternion.copy(bodyRestQ[name]).multiply(_bq1);
+  }
+  const hp = BONES.Hips;
+  if (hp) hp.position.set(bodyRestPos.Hips.x + BODY_OUT.hips[0] / bodyHipsUnit, bodyRestPos.Hips.y + BODY_OUT.hips[1] / bodyHipsUnit, bodyRestPos.Hips.z + BODY_OUT.hips[2] / bodyHipsUnit);
+  bodyRoot.updateMatrixWorld(true);
+  // 2) hand IK
+  if (BODY_OUT.handL) solveHand('L', BODY_OUT.handL);
+  if (BODY_OUT.handR) solveHand('R', BODY_OUT.handR);
+  // 3) fingers
+  applyFingers('L', BODY_OUT.curlL, BODY_OUT.handL ? BODY_OUT.handL.spec : null);
+  applyFingers('R', BODY_OUT.curlR, BODY_OUT.handR ? BODY_OUT.handR.spec : null);
+}
+
+function solveHand(side, hs) {
+  const arm = BONES[side === 'L' ? 'LeftArm' : 'RightArm'];
+  const fore = BONES[side === 'L' ? 'LeftForeArm' : 'RightForeArm'];
+  const hand = BONES[side === 'L' ? 'LeftHand' : 'RightHand'];
+  if (!arm || !fore || !hand) return;
+  const spec = hs.spec;
+  const anc = BODY_ANCHORS[spec.a];
+  if (!anc) return;
+  const ab = BONES[anc.bone]; if (!ab) return;
+  const blend = clamp(hs.blend, 0, 1);
+
+  arm.getWorldPosition(_bS);
+  fore.getWorldPosition(_bE);
+  hand.getWorldPosition(_bW);
+  ab.getWorldPosition(_bAP);
+  ab.getWorldQuaternion(_bq1);                    // anchor bone world rotation
+  // anchor world point = bone pos + bone quat * local offset (metres)
+  _bT.copy(anc.local).applyQuaternion(_bq1).add(_bAP);
+  _bOff.set(hs.off[0], hs.off[1], hs.off[2]).applyQuaternion(_bq1);
+  _bT.add(_bOff);                                 // IK target
+  if (blend < 1) _bT.lerpVectors(_bW, _bT, blend);
+
+  const L1 = _bE.distanceTo(_bS);
+  const L2 = _bW.distanceTo(_bE);
+  _bDir.copy(_bT).sub(_bS);
+  const d = _bDir.length();
+  if (d < 1e-5 || L1 < 1e-5 || L2 < 1e-5) return;
+  _bDir.multiplyScalar(1 / d);
+  const dc = clamp(d, Math.abs(L1 - L2) + 0.01, L1 + L2 - 0.006);
+  const a = (dc * dc + L1 * L1 - L2 * L2) / (2 * dc);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  const pole = spec.pole || DEFAULT_POLE[side];
+  _bPole.set(pole[0], pole[1], pole[2]).applyQuaternion(_bq1);
+  _bPole.addScaledVector(_bDir, -_bPole.dot(_bDir));
+  if (_bPole.lengthSq() < 1e-6) _bPole.set(0, -1, 0).addScaledVector(_bDir, _bDir.y);
+  _bPole.normalize();
+  _bElbow.copy(_bS).addScaledVector(_bDir, a).addScaledVector(_bPole, h);
+  _bClampT.copy(_bS).addScaledVector(_bDir, dc);
+
+  // upper arm: rotate S→E onto S→elbow
+  arm.getWorldQuaternion(_bq2);
+  _bWork.copy(_bE).sub(_bS).normalize();
+  _bDes.copy(_bElbow).sub(_bS).normalize();
+  _bq3.setFromUnitVectors(_bWork, _bDes).multiply(_bq2);
+  arm.parent.getWorldQuaternion(_bq4);
+  arm.quaternion.copy(_bq4.invert()).multiply(_bq3);
+  arm.updateWorldMatrix(false, true);
+
+  // forearm: rotate E→W onto E→target
+  arm.getWorldPosition(_bS);
+  fore.getWorldPosition(_bE);
+  hand.getWorldPosition(_bW);
+  fore.getWorldQuaternion(_bq2);
+  _bWork.copy(_bW).sub(_bE).normalize();
+  _bDes.copy(_bClampT).sub(_bE).normalize();
+  _bq3.setFromUnitVectors(_bWork, _bDes).multiply(_bq2);
+  arm.getWorldQuaternion(_bq4);
+  fore.quaternion.copy(_bq4.invert()).multiply(_bq3);
+  fore.updateWorldMatrix(false, true);
+
+  // hand: align finger axis with spec.dir (anchor frame), blended by envelope
+  hand.getWorldQuaternion(_bq2);
+  if (spec.dir) {
+    const fingerAxis = side === 'L' ? AXIS_RIGHT : AXIS_LEFT;
+    _bWork.copy(fingerAxis).applyQuaternion(_bq2).normalize();
+    _bDes.set(spec.dir[0], spec.dir[1], spec.dir[2]).applyQuaternion(_bq1).normalize();
+    const qd = new THREE.Quaternion().setFromUnitVectors(_bWork, _bDes);
+    const angle = 2 * Math.acos(clamp(qd.w, -1, 1));
+    if (angle > 1e-4 && blend < 0.999) {
+      const sinH = Math.sqrt(Math.max(0, 1 - qd.w * qd.w));
+      if (sinH > 1e-6) {
+        const f = blend * angle, s = Math.sin(f / 2) / sinH;
+        qd.set(qd.x * s, qd.y * s, qd.z * s, Math.cos(f / 2));
+      } else if (blend < 0.5) qd.identity();
+    }
+    _bq4.copy(qd).multiply(_bq2);
+    fore.getWorldQuaternion(_bq3);
+    hand.quaternion.copy(_bq3.invert()).multiply(_bq4);
+    hand.updateWorldMatrix(false, true);
+  }
+  if (spec.tw) {
+    hand.rotateOnAxis(side === 'L' ? AXIS_RIGHT : AXIS_LEFT, spec.tw * D2R * blend);
+  }
+}
+const AXIS_LEFT = new THREE.Vector3(-1, 0, 0);
+
+function applyFingers(side, curl, spec) {
+  const pt = !!(spec && spec.pt);
+  const pinch = (spec && spec.pinch) || 0;
+  const sgn = side === 'L' ? -1 : 1;
+  for (let i = 0; i < FINGER_JOINTS.length; i++) {
+    const fj = FINGER_JOINTS[i];
+    if (fj.side !== side) continue;
+    const b = BONES[fj.bone]; if (!b) continue;
+    const isThumb = fj.fn === 'Thumb';
+    const isIndex = fj.fn === 'Index';
+    let c = curl;
+    if (pt) c = isIndex ? 0.04 : Math.max(curl, 0.92);
+    if (pinch > 0) {
+      if (isIndex || isThumb) c = Math.min(1, c * 0.55 + pinch * 0.55);
+      else c = Math.max(c, 0.55 + pinch * 0.3);
+      if (pt && isIndex) c = 0.04;
+    }
+    let rx = 0, ry = 0, rz = 0;
+    if (isThumb) {
+      if (fj.j === 1) { rz = sgn * 26 * c; ry = -sgn * 18 * c; rx = sgn * 10 * c; }
+      else if (fj.j === 2) { rz = sgn * 34 * c; ry = -sgn * 8 * c; }
+      else { rz = sgn * 30 * c; }
+    } else {
+      const base = fj.j === 1 ? 58 : fj.j === 2 ? 72 : 46;
+      rz = sgn * base * c;
+    }
+    _bEuler.set(rx * D2R, ry * D2R, rz * D2R, 'XYZ');
+    _bq1.setFromEuler(_bEuler);
+    b.quaternion.copy(bodyRestQ[fj.bone]).multiply(_bq1);
+  }
+}
+
+function bodyRecipeSummary(rc) {
+  if (!rc) return '';
+  const parts = [];
+  const b = rc.b || {};
+  for (const k of Object.keys(b)) {
+    const v = b[k];
+    if (!v[0] && !v[1] && !v[2]) continue;
+    const seg = [];
+    if (v[0]) seg.push('pitch ' + sgn1(v[0]) + v[0] + '°');
+    if (v[1]) seg.push('yaw ' + sgn1(v[1]) + v[1] + '°');
+    if (v[2]) seg.push('roll ' + sgn1(v[2]) + v[2] + '°');
+    parts.push(k + ' ' + seg.join(' '));
+  }
+  if (rc.hips) parts.push('hips x ' + sgn1(rc.hips[0]) + f2(rc.hips[0]) + 'm y ' + sgn1(rc.hips[1]) + f2(rc.hips[1]) + 'm z ' + sgn1(rc.hips[2]) + f2(rc.hips[2]) + 'm');
+  for (const side of ['L', 'R']) {
+    const h = rc['h' + side]; if (!h) continue;
+    let s = (side === 'L' ? '왼손' : '오른손') + '→' + h.a + ' (curl ' + f2(h.curl);
+    if (h.pt) s += ', 검지 폄';
+    if (h.pinch) s += ', pinch ' + f2(h.pinch);
+    if (h.tw) s += ', twist ' + h.tw + '°';
+    s += ')';
+    parts.push(s);
+  }
+  for (const o of (rc.o || [])) {
+    const isM = (o.k === 'hips' || o.k === 'hL' || o.k === 'hR');
+    parts.push('osc ' + o.k + ' ±' + Math.abs(o.amp) + (isM ? 'm' : '°') + ' ×' + o.n + (o.w === 'abs' ? ' (tap)' : ''));
+  }
+  parts.push('cam ' + (BODY_CAM_KO[rc.cam] || rc.cam) + ' · dur ' + rc.dur + 's · attack ' + Math.round(rc.atk * 100) + '% · decay ' + Math.round(rc.dec * 100) + '%');
+  return parts.join('  ·  ');
+}
+
+// ═══════════════════════════════════════════════ scene / cameras ═══════════════════════════════════════════════
 let sceneReady = false;
+let camAnim = null;
+
 function initThree() {
   const canvas = $('gl');
   try {
@@ -534,6 +975,7 @@ function initThree() {
   const rim = new THREE.DirectionalLight(0xdde6f5, 2.1);
   const bounce = new THREE.DirectionalLight(0xffe6d0, 0.25);
   for (const l of [key, fill, rim, bounce]) { scene.add(l); scene.add(l.target); }
+  window.__lights = { key, fill, rim, bounce, hemi };
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -549,10 +991,20 @@ function initThree() {
   controls.zoomSpeed = 0.6;
   controls.minPolarAngle = Math.PI / 2 - 0.28;
   controls.maxPolarAngle = Math.PI / 2 + 0.16;
+  controls.addEventListener('start', () => { if (camAnim) { camAnim = null; controls.enabled = true; } });
 
   const loader = new GLTFLoader();
   const ktx2 = new KTX2Loader().detectSupport(renderer);
   loader.setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+
+  let loaded = 0;
+  const markLoaded = (label) => {
+    loaded++;
+    if (loaded >= 2) {
+      $('load').classList.add('hide');
+      sceneReady = true;
+    } else if (label) $('load-text').textContent = label;
+  };
 
   loader.load('./assets/facecap.glb', (gltf) => {
     const root = gltf.scene.children[0] || gltf.scene;
@@ -598,15 +1050,9 @@ function initThree() {
     modelReady = true;
 
     frameCamera = () => {
-      const w = canvas.clientWidth || window.innerWidth;
-      const hh = canvas.clientHeight || window.innerHeight;
-      if (!w || !hh) return;
-      const wide = w >= 900;
-      const PW = wide ? 372 : 0;
-      const BH = wide ? 0 : Math.round(hh * 0.22);
-      const fullW = w + PW, fullH = hh + BH;
-      camera.aspect = fullW / fullH;
-      camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
+      if (view.mode !== 'face') return;
+      const vp = viewportSetup();
+      const { w, hh, wide, fullW, fullH } = vp;
       const targetH = (wide ? 0.56 : 0.42) * hh;
       const targetW = (wide ? 0.52 : 0.64) * w;
       const tanHalf = Math.tan(camera.fov * D2R / 2);
@@ -614,6 +1060,7 @@ function initThree() {
       const dH = effH * fullH / (2 * tanHalf * targetH);
       const dW = effW * fullH / (2 * tanHalf * targetW);
       const dist = Math.max(dH, dW);
+      controls.enabled = true;
       controls.target.set(headCenter.x, headCenter.y - headSize.y * 0.02, headCenter.z);
       camera.position.set(headCenter.x + headSize.x * 0.05, headCenter.y + headSize.y * 0.01, headCenter.z + dist);
       camera.near = Math.max(0.05, dist * 0.05);
@@ -621,6 +1068,8 @@ function initThree() {
       camera.updateProjectionMatrix();
       controls.minDistance = dist * 0.82;
       controls.maxDistance = dist * 1.28;
+      controls.minPolarAngle = Math.PI / 2 - 0.28;
+      controls.maxPolarAngle = Math.PI / 2 + 0.16;
       controls.update();
     };
 
@@ -629,8 +1078,7 @@ function initThree() {
     newRound();
     updateStatsLine();
     updateQuizUI();
-    $('load').classList.add('hide');
-    sceneReady = true;
+    markLoaded('전신 모델 준비 중…');
   }, (ev) => {
     if (ev && ev.total) $('load-text').textContent = `3D 얼굴 모델 준비 중… ${Math.min(99, Math.round(ev.loaded / ev.total * 100))}%`;
   }, (err) => {
@@ -638,7 +1086,143 @@ function initThree() {
     console.error(err && err.message ? err.message : err);
   });
 
+  // ── full-body model (Xbot from three.js examples) ──
+  loader.load('./assets/Xbot.glb', (gltf) => {
+    bodyRoot = new THREE.Group();
+    bodyRoot.visible = false;
+    scene.add(bodyRoot);
+    const root = gltf.scene;
+    bodyRoot.add(root);
+
+    // calm matte studio materials (replace the stock orange/red robot material)
+    const matBody = new THREE.MeshStandardMaterial({ name: 'body-slate', color: 0x8b949c, roughness: 0.72, metalness: 0.04 });
+    const matJoint = new THREE.MeshStandardMaterial({ name: 'body-joint', color: 0x3a4148, roughness: 0.82, metalness: 0.06 });
+    const matDark = new THREE.MeshStandardMaterial({ name: 'body-dark', color: 0x23282d, roughness: 0.88, metalness: 0.04 });
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false;
+      const mn = (o.material && o.material.name) || '';
+      if (mn.includes('Joints')) o.material = matJoint;
+      else if (mn.includes('HighLimbs') || mn.includes('Beta')) o.material = matBody;
+      else o.material = matDark;
+    });
+
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      if (!o.isBone) return;
+      const nm = o.name.includes(':') ? o.name.split(':').pop() : o.name;
+      BONES[nm] = o;
+      bodyRestQ[nm] = o.quaternion.clone();
+      bodyRestPos[nm] = o.position.clone();
+    });
+    // some glTF nodes may be named without isBone flag — fall back to name lookup
+    for (const nm of [...BONE_LIST, ...FINGER_JOINTS.map((f) => f.bone), 'LeftEye', 'RightEye', 'HeadTop_End']) {
+      if (!BONES[nm]) {
+        const o = root.getObjectByName('mixamorig:' + nm) || root.getObjectByName(nm);
+        if (o) { BONES[nm] = o; bodyRestQ[nm] = o.quaternion.clone(); bodyRestPos[nm] = o.position.clone(); }
+      }
+    }
+    if (!BONES.Hips || !BONES.Head || !BONES.LeftArm) { failLoad('전신 3D 모델에서 뼈대를 찾지 못했습니다.'); return; }
+    BONES.Hips.getWorldPosition(bodyRestHipsPos);
+    if (BONES.Hips.parent) { const ws = new THREE.Vector3(); BONES.Hips.parent.getWorldScale(ws); bodyHipsUnit = ws.y || 1; }
+    initBodyAnchors();
+    state.bodyIdle = makeBodyIdle();
+    bodyReady = true;
+    if (view.mode === 'body') { rig.visible = false; bodyRoot.visible = true; frameBody(view.cam, false); }
+    markLoaded();
+  }, (ev) => {
+    if (ev && ev.total && !modelReady) $('load-text').textContent = `3D 전신 모델 준비 중… ${Math.min(99, Math.round(ev.loaded / ev.total * 100))}%`;
+  }, (err) => {
+    console.error('body model load: ' + (err && err.message ? err.message : err));
+    markLoaded();
+  });
+
   return true;
+}
+
+function viewportSetup() {
+  const canvas = $('gl');
+  const w = canvas.clientWidth || window.innerWidth;
+  const hh = canvas.clientHeight || window.innerHeight;
+  const wide = w >= 900;
+  const PW = wide ? 372 : 0;
+  const BH = wide ? 0 : Math.round(hh * 0.22);
+  const fullW = w + PW, fullH = hh + BH;
+  camera.aspect = fullW / fullH;
+  camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
+  camera.updateProjectionMatrix();
+  return { w, hh, wide, PW, BH, fullW, fullH };
+}
+
+const BODY_CAMS = {
+  full: { y0: -0.05, y1: 1.90, xw: 1.05 },
+  upper: { y0: 0.86, y1: 1.93, xw: 1.04 },
+  hands: { y0: 0.92, y1: 1.74, xw: 0.9 },
+  head_touch: { y0: 1.34, y1: 1.90, xw: 0.66 },
+  lower: { y0: 0.04, y1: 1.26, xw: 0.86 },
+  feet: { y0: -0.05, y1: 0.64, xw: 0.72 },
+};
+
+function frameBody(preset, animate = true) {
+  if (!bodyReady) return;
+  preset = BODY_CAMS[preset] ? preset : 'full';
+  view.cam = preset;
+  const { w, hh, wide, fullW, fullH } = viewportSetup();
+  const c = BODY_CAMS[preset];
+  const tanHalf = Math.tan(camera.fov * D2R / 2);
+  const targetH = (wide ? 0.76 : 0.60) * hh;
+  const targetW = (wide ? 0.70 : 0.80) * w;
+  const regionH = c.y1 - c.y0, regionW = c.xw;
+  const dH = regionH * fullH / (2 * tanHalf * targetH);
+  const dW = regionW * fullH / (2 * tanHalf * targetW);
+  const dist = Math.max(dH, dW);
+  const cy = (c.y0 + c.y1) / 2;
+  const target = new THREE.Vector3(0, cy, 0);
+  const pos = new THREE.Vector3(0.06 * dist, cy + 0.035 * dist, dist);
+  camera.near = Math.max(0.05, dist * 0.04);
+  camera.far = dist * 8;
+  camera.updateProjectionMatrix();
+  controls.minDistance = dist * 0.42;
+  controls.maxDistance = dist * 2.3;
+  controls.minPolarAngle = Math.PI * 0.12;
+  controls.maxPolarAngle = Math.PI * 0.90;
+  updateCamChips();
+  if (!animate) {
+    camAnim = null; controls.enabled = true;
+    controls.target.copy(target);
+    camera.position.copy(pos);
+    camera.lookAt(target);
+    controls.update();
+    return;
+  }
+  camAnim = { t: 0, dur: 0.65, p0: camera.position.clone(), t0: controls.target.clone(), p1: pos, t1: target };
+  controls.enabled = false;
+}
+
+function updateCamChips() {
+  const wrap = $('d-cams'); if (!wrap) return;
+  for (const b of wrap.querySelectorAll('button')) b.classList.toggle('on', b.dataset.cam === view.cam);
+  const lbl = $('d-cam-state'); if (lbl) lbl.textContent = BODY_CAM_KO[view.cam] || view.cam;
+}
+
+function setView(mode, opts = {}) {
+  if (!modelReady) return;
+  const prev = view.mode;
+  view.mode = mode;
+  $('view-face').classList.toggle('on', mode === 'face');
+  $('view-body').classList.toggle('on', mode === 'body');
+  $('view-face').setAttribute('aria-pressed', mode === 'face' ? 'true' : 'false');
+  $('view-body').setAttribute('aria-pressed', mode === 'body' ? 'true' : 'false');
+  rig.visible = mode === 'face';
+  if (bodyRoot) bodyRoot.visible = mode === 'body';
+  if (mode === 'face') {
+    camAnim = null; controls.enabled = true;
+    if (frameCamera) frameCamera();
+  } else if (bodyReady) {
+    const cam = opts.cam || view.cam || 'full';
+    if (prev !== 'body' || opts.cam) frameBody(cam, opts.instant ? false : (prev !== 'body' ? false : true));
+  }
+  updateCamChips();
 }
 
 function failLoad(msg) {
@@ -658,36 +1242,55 @@ function onResize() {
   if (!w || !h) return;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
-  if (modelReady) frameCamera();
+  if (!modelReady) return;
+  if (view.mode === 'face') frameCamera();
+  else if (bodyReady) frameBody(view.cam, false);
 }
 
 // ─────────────────────────────────────────────── quiz scope & pool
+function scopeBasePool(scope) {
+  if (scope === 'core') return CORE_ADAPT;
+  if (scope === 'direct') return ALL.filter((a) => a.status === 'direct');
+  if (scope === 'partial') return ALL.filter((a) => a.status === 'direct' || a.status === 'partial');
+  if (scope === 'body') return ALL.filter((a) => a.status === 'body_direct' || a.status === 'body_partial');
+  return ALL.filter((a) => a.status === 'direct' || a.status === 'partial' || a.status === 'body_direct' || a.status === 'body_partial');
+}
+
 function currentPool() {
-  if (state.opts.scope === 'core') return CORE_ADAPT;
-  const st = state.opts.scope === 'direct' ? ['direct'] : ['direct', 'partial'];
-  let p = ADAPT_POOL.filter((a) => st.includes(a.status));
-  if (state.opts.part !== '전체') p = p.filter((a) => a.part === state.opts.part);
-  return p;
+  const base = scopeBasePool(state.opts.scope);
+  if (state.opts.scope === 'core' || state.opts.part === '전체') return base;
+  return base.filter((a) => a.part === state.opts.part);
 }
 
 function updatePoolNote() {
   const pool = currentPool();
-  const label = state.opts.scope === 'core' ? '핵심 16종' : (state.opts.scope === 'direct' ? '3D 구현' : '3D+부분 구현');
+  const label = { core: '핵심 16종', direct: '얼굴 3D 구현', partial: '얼굴+부분 구현', body: '전신 3D 전체', all: '얼굴+전신 전체' }[state.opts.scope];
   const partTxt = state.opts.part === '전체' ? '' : ` · ${state.opts.part}`;
-  $('q-pool-note').innerHTML = `풀 <b>${pool.length}</b>종 (${label}${partTxt}) · 얼굴 전용 3D 모델 · 전신·손 동작 없음 · <button class="link info-open">자세히</button>`;
+  const modelTxt = state.opts.scope === 'body' ? '전신 3D 뼈대 모델' : (state.opts.scope === 'all' ? '얼굴 3D + 전신 3D 뼈대' : '얼굴 3D 모델');
+  $('q-pool-note').innerHTML = `풀 <b>${pool.length}</b>종 (${label}${partTxt}) · ${modelTxt} · <button class="link info-open">자세히</button>`;
   const btn = $('q-pool-note').querySelector('.info-open');
   if (btn) btn.addEventListener('click', () => { $('info').hidden = false; });
 }
 
-function buildScopeOptions() {
+function buildPartOptions() {
   const sel = $('opt-part');
-  for (const p of FACE_PARTS) {
+  const base = scopeBasePool(state.opts.scope);
+  const parts = [];
+  for (const p of FACE_DATA.parts) if (base.some((a) => a.part === p)) parts.push(p);
+  sel.innerHTML = '';
+  const all = document.createElement('option'); all.value = '전체'; all.textContent = '전체'; sel.appendChild(all);
+  for (const p of parts) {
     const o = document.createElement('option');
     o.value = p; o.textContent = p;
     sel.appendChild(o);
   }
+  if (!parts.includes(state.opts.part)) state.opts.part = '전체';
+  sel.value = state.opts.part;
+}
+
+function buildScopeOptions() {
   $('opt-scope').value = state.opts.scope;
-  $('opt-part').value = state.opts.part;
+  buildPartOptions();
   updatePoolNote();
 }
 
@@ -702,12 +1305,7 @@ function buildChoiceList(sig, pool, rng) {
   for (const s of same) { if (arr.length >= target) break; arr.push(s); }
   for (const s of others) { if (arr.length >= target || arr.length >= maxN) break; arr.push(s); }
   if (arr.length < Math.min(4, maxN)) {
-    let fill;
-    if (core) fill = CORE_ADAPT;
-    else {
-      const st = state.opts.scope === 'direct' ? ['direct'] : ['direct', 'partial'];
-      fill = ADAPT_POOL.filter((a) => st.includes(a.status));
-    }
+    let fill = core ? CORE_ADAPT : scopeBasePool(state.opts.scope);
     fill = shuffle(fill.filter((s) => !arr.some((x) => x.key === s.key)), rng);
     for (const s of fill) { if (arr.length >= Math.min(4, maxN)) break; arr.push(s); }
   }
@@ -741,12 +1339,15 @@ function newRound() {
   const script = makeScript(seed, opts);
   let choices = [];
   if (script.kind === 'signal') choices = buildChoiceList(script.signal, pool, mulberry32((seed ^ 0x9e3779b9) >>> 0));
-  state.round = { seed, script, pool, choices };
+  state.round = { seed, script, pool, choices, view: script.model };
   state.t = 0; state.tapT = null; state.last = null;
   state.phase = 'live';
   $('q-track-fill').style.width = '0%';
   $('q-track-mark').hidden = true;
   $('q-search').value = '';
+  // auto view + camera preset for the round's model
+  if (script.model === 'body') setView('body', { cam: script.cam || 'upper' });
+  else setView('face');
   renderSheetChoices();
   updateQuizUI();
 }
@@ -866,7 +1467,7 @@ function buildResult() {
       if (sig.note) {
         const b = document.createElement('span');
         b.className = 'miss';
-        b.textContent = (sig.status === 'partial' ? ' · 빠진 요소: ' : ' · ');
+        b.textContent = (sig.status === 'partial' || sig.status === 'body_partial' ? ' · 빠진 요소: ' : ' · ');
         meta.appendChild(b);
         const c = document.createElement('span');
         c.className = 'miss';
@@ -877,19 +1478,27 @@ function buildResult() {
       meta.textContent = '핵심 16종 · 3D 구현';
     }
     $('r-hint').textContent = sig.hint;
-    const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
-    if (sc.signalHead) parts.push(`head yaw ${sc.signalHead.yaw.toFixed(1)}° · pitch ${sc.signalHead.pitch.toFixed(1)}° · roll ${sc.signalHead.roll.toFixed(1)}°`);
-    if (sc.gazeEvt.yaw || sc.gazeEvt.pitch) parts.push(`gaze yaw ${sc.gazeEvt.yaw.toFixed(0)}° · pitch ${sc.gazeEvt.pitch.toFixed(0)}°`);
-    if (sc.eblinks.length) parts.push(`blink ×${sc.eblinks.length}`);
-    if (sc.jawSway) parts.push(`jaw sway ×${sc.jawSway.cycles}`);
-    if (sc.osc) parts.push(`osc ×${sc.osc.cycles}`);
-    $('r-values').textContent = parts.join('  ·  ');
+    if (sc.model === 'body') {
+      $('r-values').textContent = bodyRecipeSummary(sc.recipe);
+    } else {
+      const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
+      if (sc.signalHead) parts.push(`head yaw ${sc.signalHead.yaw.toFixed(1)}° · pitch ${sc.signalHead.pitch.toFixed(1)}° · roll ${sc.signalHead.roll.toFixed(1)}°`);
+      if (sc.gazeEvt.yaw || sc.gazeEvt.pitch) parts.push(`gaze yaw ${sc.gazeEvt.yaw.toFixed(0)}° · pitch ${sc.gazeEvt.pitch.toFixed(0)}°`);
+      if (sc.eblinks.length) parts.push(`blink ×${sc.eblinks.length}`);
+      if (sc.jawSway) parts.push(`jaw sway ×${sc.jawSway.cycles}`);
+      if (sc.osc) parts.push(`osc ×${sc.osc.cycles}`);
+      $('r-values').textContent = parts.join('  ·  ');
+    }
   } else {
     $('r-name').textContent = '변화 없음';
     $('r-emo').textContent = '노이즈 · ' + NOISE_KO[sc.noise || 'nothing'];
     meta.hidden = true;
     $('r-hint').textContent = '베이스라인 범위의 움직임(노이즈)입니다. 미세표정 이탈로 보면 안 됩니다.';
-    $('r-values').textContent = sc.noise === 'blink' ? 'eyeBlink_L/R 1.00  ·  노이즈(깜빡임)' : '적용된 표정 블렌드셰이프 없음';
+    if (sc.model === 'body') {
+      $('r-values').textContent = sc.noise === 'nothing' ? '적용된 자세 변화 없음' : `베이스라인 범위 변화 · ${NOISE_KO[sc.noise]}`;
+    } else {
+      $('r-values').textContent = sc.noise === 'blink' ? 'eyeBlink_L/R 1.00  ·  노이즈(깜빡임)' : '적용된 표정 블렌드셰이프 없음';
+    }
   }
 
   const mine = $('r-mine');
@@ -937,15 +1546,12 @@ function tickQuiz(dt) {
   const st = state;
   if (!st.round) return;
   const sc = st.round.script;
+  let tt = st.t;
   if (st.phase === 'live') {
     st.t += dt;
     if (st.t >= sc.deadline) { resolve(null, true); return; }
-    const pose = evaluateScript(sc, st.t, W);
-    applyPose(W, pose);
+    tt = st.t;
     setTrackLive(st.t / sc.deadline);
-  } else if (st.phase === 'sheet') {
-    const pose = evaluateScript(sc, st.t, W);
-    applyPose(W, pose);
   } else if (st.phase === 'reveal') {
     const rp = st.replay;
     if (rp.playing) {
@@ -953,7 +1559,13 @@ function tickQuiz(dt) {
       if (rp.t >= rp.t1) { rp.t = rp.t1; rp.playing = false; }
       setReplayTrack();
     }
-    const pose = evaluateScript(sc, rp.t, W);
+    tt = rp.t;
+  }
+  if (sc.model === 'body') {
+    evaluateBody(sc, tt);
+    applyBody();
+  } else {
+    const pose = evaluateScript(sc, tt, W);
     applyPose(W, pose);
   }
 }
@@ -962,7 +1574,7 @@ function tickQuiz(dt) {
 function buildCatalogUI() {
   const c = (FACE_DATA && FACE_DATA.counts) || {};
   const cs = $('c-stats');
-  cs.innerHTML = `3D 구현 <b>${c.direct || 0}</b> · 부분 <b>${c.partial || 0}</b> · 추가 요소 <b>${c.needs_extra || 0}</b> · 전신 필요 <b>${c.needs_body || 0}</b> · 합계 <b>${ALL.length}</b>`;
+  cs.innerHTML = `얼굴 3D <b>${c.face_direct || 0}</b> · 얼굴 부분 <b>${c.face_partial || 0}</b> · 전신 3D <b>${c.body_direct || 0}</b> · 전신 부분 <b>${c.body_partial || 0}</b> · 추가 요소 필요 <b>${c.needs_extra || 0}</b> · 합계 <b>${ALL.length}</b>`;
 
   const pw = $('c-parts');
   pw.innerHTML = '';
@@ -981,7 +1593,7 @@ function buildCatalogUI() {
 
   const sw = $('c-status');
   sw.innerHTML = '';
-  const sts = [['전체', '전체'], ['direct', '3D 구현'], ['partial', '부분 구현'], ['needs_extra', '추가 요소 필요'], ['needs_body', '전신 필요']];
+  const sts = [['전체', '전체'], ['direct', '얼굴 3D'], ['partial', '얼굴 부분'], ['body_direct', '전신 3D'], ['body_partial', '전신 부분'], ['needs_extra', '추가 요소']];
   for (const [v, label] of sts) {
     const b = document.createElement('button');
     b.dataset.status = v; b.textContent = label;
@@ -992,6 +1604,16 @@ function buildCatalogUI() {
       renderCatalogList();
     });
     sw.appendChild(b);
+  }
+
+  // camera preset chips for the detail view
+  const cw = $('d-cams');
+  cw.innerHTML = '';
+  for (const preset of CAM_PRESETS) {
+    const b = document.createElement('button');
+    b.className = 'chip cam'; b.dataset.cam = preset; b.textContent = BODY_CAM_KO[preset];
+    b.addEventListener('click', () => { if (cat.open && cat.open.model === 'body') { setView('body', { cam: preset }); updateCamChips(); } });
+    cw.appendChild(b);
   }
 
   $('c-search').addEventListener('input', (e) => { cat.filter.q = e.target.value; renderCatalogList(); });
@@ -1037,26 +1659,35 @@ function renderCatalogList() {
 
 function openCatalog(a) {
   cat.open = a;
-  const playable = !!(a.item && a.item.recipe);
+  const playable = !!a.playable;
+  const isBody = a.model === 'body';
   $('c-browse').hidden = true;
   $('c-detail').hidden = false;
   $('d-num').textContent = '#' + a.num;
   $('d-title').textContent = a.name;
   $('d-badge').textContent = STATUS_TAG[a.status];
   $('d-badge').className = 'badge s-' + a.status;
-  $('d-meta').textContent = a.part + ' · ' + a.statusKo;
+  $('d-meta').textContent = a.part + ' · ' + a.statusKo + (isBody ? ' · 전신 뼈대' : ' · 얼굴');
   $('d-sum').textContent = a.item.summary;
   const noteEl = $('d-note');
-  if (a.status === 'partial') { noteEl.hidden = false; noteEl.textContent = '빠진 요소 — ' + a.note; }
+  if (a.status === 'partial' || a.status === 'body_partial') { noteEl.hidden = false; noteEl.textContent = '빠진 요소 — ' + a.note; }
   else { noteEl.hidden = true; noteEl.textContent = ''; }
   $('d-play').hidden = !playable;
   $('d-msg').hidden = playable;
+  $('d-cams').hidden = !(playable && isBody);
+  $('d-bs-head').textContent = isBody ? '적용 관절 값' : '적용 블렌드셰이프';
   if (!playable) {
-    $('d-msg').textContent = a.status === 'needs_body'
-      ? '전신 3D 모델이 필요한 항목입니다 — 얼굴 전용 모델로는 억지로 재생하지 않습니다.'
-      : '얼굴 전용 3D 모델로는 재생할 수 없습니다 — ' + a.note;
-    cat.script = null; cat.playing = false;
+    $('d-msg').textContent = '3D 모델로는 재생할 수 없습니다 — ' + a.note;
+    cat.script = null; cat.bodyScript = null; cat.playing = false;
+  } else if (isBody) {
+    cat.script = null;
+    cat.bodyScript = makeBodyCatalogScript(a);
+    setView('body', { cam: (a.bodyRecipe && a.bodyRecipe.cam) || 'upper' });
+    updateCamChips();
+    startCatalogPlay(1);
   } else {
+    cat.bodyScript = null;
+    setView('face');
     cat.script = null;
     startCatalogPlay(1);
   }
@@ -1066,7 +1697,7 @@ function openCatalog(a) {
 function closeCatalogDetail() {
   $('c-detail').hidden = true;
   $('c-browse').hidden = false;
-  cat.open = null; cat.script = null; cat.playing = false;
+  cat.open = null; cat.script = null; cat.bodyScript = null; cat.playing = false;
 }
 
 function catalogStep(dir) {
@@ -1081,7 +1712,16 @@ function setCatLabel(text) { $('d-replay-label').textContent = text; }
 
 function startCatalogPlay(rate) {
   const a = cat.open;
-  if (!a || !(a.item && a.item.recipe)) return;
+  if (!a) return;
+  if (a.model === 'body') {
+    if (!cat.bodyScript) cat.bodyScript = makeBodyCatalogScript(a);
+    const sc = cat.bodyScript;
+    cat.t0 = 0; cat.t1 = sc.tStart + sc.dur + 0.85; cat.t = cat.t0; cat.rate = rate; cat.playing = true;
+    setCatLabel(rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생');
+    updateCatTrack(); updateCatBs();
+    return;
+  }
+  if (!a.playable) return;
   if (!cat.script) cat.script = makeCatalogScript(a);
   const sc = cat.script;
   cat.t0 = 0;
@@ -1093,6 +1733,16 @@ function startCatalogPlay(rate) {
 }
 
 function setCatalogPeak() {
+  const a = cat.open;
+  if (!a) return;
+  if (a.model === 'body' && cat.bodyScript) {
+    const sc = cat.bodyScript;
+    cat.t = sc.tStart + sc.dur * 0.5;
+    cat.playing = false;
+    setCatLabel('피크 순간 고정');
+    updateCatTrack();
+    return;
+  }
   if (!cat.script) return;
   const sc = cat.script;
   cat.t = sc.tStart + sc.dur * 0.5;
@@ -1101,8 +1751,13 @@ function setCatalogPeak() {
   updateCatTrack();
 }
 
+function activeCatScript() {
+  if (cat.open && cat.open.model === 'body') return cat.bodyScript;
+  return cat.script;
+}
+
 function updateCatTrack() {
-  const sc = cat.script; if (!sc) return;
+  const sc = activeCatScript(); if (!sc) return;
   const span = Math.max(0.001, cat.t1 - cat.t0);
   $('d-track-fill').style.width = (clamp((cat.t - cat.t0) / span, 0, 1) * 100).toFixed(2) + '%';
   const mark = $('d-track-mark');
@@ -1112,6 +1767,12 @@ function updateCatTrack() {
 }
 
 function updateCatBs() {
+  const a = cat.open;
+  if (a && a.model === 'body') {
+    const sc = cat.bodyScript;
+    $('d-bs').textContent = sc ? bodyRecipeSummary(sc.recipe) : '';
+    return;
+  }
   const sc = cat.script, el = $('d-bs');
   if (!sc) { el.textContent = ''; return; }
   const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
@@ -1125,7 +1786,7 @@ function updateCatBs() {
   el.textContent = parts.join('  ·  ');
 }
 
-function tickCatalog(dt) {
+function tickCatalogFace(dt) {
   if (cat.open && cat.script) {
     const sc = cat.script;
     if (cat.playing) {
@@ -1141,7 +1802,35 @@ function tickCatalog(dt) {
   }
 }
 
-// ─────────────────────────────────────────────── lab UI
+function tickCatalogBody(dt) {
+  if (cat.open && cat.open.model === 'body' && cat.bodyScript) {
+    const sc = cat.bodyScript;
+    if (cat.playing) {
+      cat.t += dt * cat.rate;
+      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; setCatLabel('재생 끝'); }
+      updateCatTrack();
+    }
+    evaluateBody(sc, cat.t);
+    applyBody();
+  } else {
+    tickBodyIdle();
+  }
+}
+
+function tickBodyIdle() {
+  if (!bodyReady) return;
+  if (!state.bodyIdle) state.bodyIdle = makeBodyIdle();
+  evaluateBody(state.bodyIdle, state.clockTime % 23.0);
+  applyBody();
+}
+
+function tickFaceIdle() {
+  if (!modelReady) return;
+  const pose = evaluateScript(state.idle, state.clockTime % 28.9, W);
+  applyPose(W, pose);
+}
+
+// ─────────────────────────────────────────────── lab UI (face)
 const labCells = {};
 let extraEls = [];
 
@@ -1252,15 +1941,29 @@ function setMode(m) {
   $('panel-quiz').hidden = m !== 'quiz';
   $('panel-catalog').hidden = m !== 'catalog';
   $('panel-lab').hidden = m !== 'lab';
-  if (m === 'lab') { state.clockTime = 0; updateLabActive(); }
-  else if (m === 'quiz') updateQuizUI();
-  else if (m === 'catalog' && cat.script) { setCatLabel(cat.playing ? (cat.rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생') : '일시정지'); }
+  if (m === 'lab') {
+    state.clockTime = 0; updateLabActive();
+    setView('face');
+  } else if (m === 'quiz') {
+    updateQuizUI();
+    if (state.round) {
+      const sc = state.round.script;
+      if (sc.model === 'body') setView('body', { cam: sc.cam || 'upper' }); else setView('face');
+    }
+  } else if (m === 'catalog') {
+    if (cat.script || (cat.open && cat.open.model === 'body')) {
+      setCatLabel(cat.playing ? (cat.rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생') : '일시정지');
+      if (cat.open) setView(cat.open.model === 'body' ? 'body' : 'face', cat.open.model === 'body' ? { cam: (cat.open.bodyRecipe && cat.open.bodyRecipe.cam) || 'upper' } : {});
+    }
+  }
 }
 
 function wireEvents() {
   $('tab-quiz').addEventListener('click', () => setMode('quiz'));
   $('tab-catalog').addEventListener('click', () => setMode('catalog'));
   $('tab-lab').addEventListener('click', () => setMode('lab'));
+  $('view-face').addEventListener('click', () => setView('face'));
+  $('view-body').addEventListener('click', () => setView('body'));
 
   $('btn-catch').addEventListener('click', onCatch);
   $('btn-none').addEventListener('click', onNone);
@@ -1273,7 +1976,12 @@ function wireEvents() {
 
   $('q-search').addEventListener('input', renderSheetChoices);
 
-  $('opt-scope').addEventListener('change', (e) => { state.opts.scope = e.target.value; updatePoolNote(); if (modelReady) newRound(); });
+  $('opt-scope').addEventListener('change', (e) => {
+    state.opts.scope = e.target.value;
+    buildPartOptions();
+    updatePoolNote();
+    if (modelReady) newRound();
+  });
   $('opt-part').addEventListener('change', (e) => { state.opts.part = e.target.value; updatePoolNote(); if (modelReady) newRound(); });
 
   $('opt-int').addEventListener('input', (e) => {
@@ -1316,7 +2024,7 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if (state.mode === 'catalog') {
-      if (e.code === 'Space' && cat.script) { e.preventDefault(); if (cat.playing) cat.playing = false; else startCatalogPlay(cat.rate || 1); }
+      if (e.code === 'Space' && (cat.script || cat.bodyScript)) { e.preventDefault(); if (cat.playing) cat.playing = false; else startCatalogPlay(cat.rate || 1); }
       return;
     }
     if (state.mode !== 'quiz') return;
@@ -1333,6 +2041,15 @@ function wireEvents() {
   });
 }
 
+// ─────────────────────────────────────────────── debug pose (tuning hook; also used by verification)
+function makeDebugScript(recipe) {
+  const rng = mulberry32(1234);
+  return {
+    kind: 'signal', noise: null, signal: null, recipe, o: recipe.o || null, k: 1,
+    tStart: 0, dur: recipe.dur, atk: recipe.atk, dec: recipe.dec, cam: recipe.cam || 'upper', base: makeBodyBase(rng), deadline: 999,
+  };
+}
+
 // ─────────────────────────────────────────────── main loop
 let lastTs = performance.now();
 function loop() {
@@ -1343,11 +2060,37 @@ function loop() {
   if (dt < 0) dt = 0;
   state.clockTime += dt;
 
+  // camera transition
+  if (camAnim) {
+    camAnim.t += dt;
+    const k = smooth(Math.min(1, camAnim.t / camAnim.dur));
+    camera.position.lerpVectors(camAnim.p0, camAnim.p1, k);
+    controls.target.lerpVectors(camAnim.t0, camAnim.t1, k);
+    camera.lookAt(controls.target);
+    if (camAnim.t >= camAnim.dur) {
+      camera.position.copy(camAnim.p1);
+      controls.target.copy(camAnim.t1);
+      controls.enabled = true;
+      controls.update();
+      camAnim = null;
+    }
+  }
+
   if (modelReady && sceneReady) {
-    if (state.mode === 'quiz') tickQuiz(dt);
-    else if (state.mode === 'lab') tickLab();
-    else tickCatalog(dt);
-    controls.update();
+    if (dbgPose && bodyReady) {
+      const sc = makeDebugScript(dbgPose.recipe);
+      evaluateBody(sc, sc.dur * (dbgPose.frac == null ? 0.5 : dbgPose.frac));
+      applyBody();
+    } else if (state.mode === 'quiz') {
+      const rv = state.round ? state.round.view : 'face';
+      if (rv === view.mode) tickQuiz(dt);
+      else { tickQuiz(dt); if (view.mode === 'body') tickBodyIdle(); else tickFaceIdle(); }
+    } else if (state.mode === 'lab') {
+      if (view.mode === 'face') tickLab(); else tickBodyIdle();
+    } else {
+      if (view.mode === 'body') tickCatalogBody(dt); else tickCatalogFace(dt);
+    }
+    if (!camAnim) controls.update();
   }
   if (renderer && scene && camera) renderer.render(scene, camera);
 }
@@ -1368,18 +2111,33 @@ async function boot() {
   wireEvents();
   renderer.setAnimationLoop(loop);
   window.__mn3d = {
-    state, IDX, SIGNALS, CORE_ADAPT, cat,
+    state, IDX, SIGNALS, CORE_ADAPT, cat, view,
     get ALL() { return ALL; },
     get counts() { return FACE_DATA ? FACE_DATA.counts : null; },
     get dataTotal() { return ALL.length; },
     openCatalog(num) { const a = ALL_BY_NUM[String(num).padStart(3, '0')]; if (a) openCatalog(a); return a ? a.num : null; },
     closeCatalogDetail, catalogStep, setMode, newRound, resolve, onCatch, onNone, startReplay, setReplayPeak,
-    setScope(s) { state.opts.scope = s; $('opt-scope').value = s; updatePoolNote(); newRound(); },
+    setScope(s) { state.opts.scope = s; $('opt-scope').value = s; buildPartOptions(); updatePoolNote(); newRound(); },
     setPart(p) { state.opts.part = p; $('opt-part').value = p; updatePoolNote(); newRound(); },
     get poolSize() { return currentPool().length; },
     get N() { return N; },
     get names() { return NAME_OF.slice(); },
-    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null, headSize: [headSize.x, headSize.y, headSize.z], headCenter: [headCenter.x, headCenter.y, headCenter.z], camera: camera ? camera.position.toArray() : null, dataTotal: ALL.length, counts: FACE_DATA ? FACE_DATA.counts : null }; },
+    setView, setBodyCam(preset) { if (view.mode !== 'body') setView('body'); frameBody(preset, true); },
+    bodyRecipeSummary,
+    debugPose(recipe, cam, frac) {
+      dbgPose = { recipe, frac: frac == null ? 0.5 : frac };
+      if (view.mode !== 'body') setView('body', { cam: cam || recipe.cam || 'upper', instant: true });
+      else if (cam) frameBody(cam, false);
+    },
+    clearDebugPose() { dbgPose = null; },
+    get bodyInfo() {
+      return {
+        ready: bodyReady, bones: Object.keys(BONES), boneCount: Object.keys(BONES).length,
+        anchors: Object.keys(BODY_ANCHORS), hips: bodyRestHipsPos.toArray(),
+        viewMode: view.mode, camPreset: view.cam,
+      };
+    },
+    get info() { return { modelReady, bodyReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null, headSize: [headSize.x, headSize.y, headSize.z], headCenter: [headCenter.x, headCenter.y, headCenter.z], camera: camera ? camera.position.toArray() : null, target: controls ? controls.target.toArray() : null, dataTotal: ALL.length, counts: FACE_DATA ? FACE_DATA.counts : null, view: view.mode, cam: view.cam }; },
   };
 }
 

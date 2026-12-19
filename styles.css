@@ -188,3 +188,22 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .d-msg { margin: 10px 0 2px; padding: 10px 12px; border: 1px solid rgba(236,235,228,.10); border-radius: 10px; font-size: 12px; line-height: 1.55; color: #a9aea8; background: rgba(236,235,228,.03); }
 .d-bs-head { margin-top: 12px; }
 .nav-row { margin-top: 12px; }
+
+/* ── v7: 얼굴 / 전신 뷰 전환 · 전신 3D 상태 ── */
+.view-switch {
+  position: fixed; left: 14px; top: calc(50px + env(safe-area-inset-top)); z-index: 7;
+  display: flex; border: 1px solid rgba(236,235,228,.14); border-radius: 99px; overflow: hidden;
+  background: rgba(13,15,14,.72); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+@media (min-width: 900px) { .view-switch { left: 24px; top: calc(52px + env(safe-area-inset-top)); } }
+.view-switch button {
+  background: none; border: 0; color: #8e938d; font: inherit; font-size: 11.5px; letter-spacing: .03em;
+  padding: 6px 14px; cursor: pointer;
+}
+.view-switch button.on { background: rgba(236,235,228,.15); color: #ecebe4; }
+.cl-tag.t-body_direct { color: #9fc0d9; border-color: rgba(159,192,217,.32); }
+.cl-tag.t-body_partial { color: #cbb6d9; border-color: rgba(203,182,217,.30); }
+.badge.s-body_direct { color: #9fc0d9; border-color: rgba(159,192,217,.32); }
+.badge.s-body_partial { color: #cbb6d9; border-color: rgba(203,182,217,.30); }
+.chips.cams { margin: 10px 0 2px; }
+.chip.cam { font-size: 10.5px; padding: 4px 8px; }

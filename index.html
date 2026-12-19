@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="theme-color" content="#0e100f">
 <title>미세표정 3D · 관찰 훈련 · 407 도감</title>
-<link rel="stylesheet" href="./styles.css?v=6">
+<link rel="stylesheet" href="./styles.css?v=7">
 <script>
   window.__errs = [];
   window.addEventListener('error', function (e) { window.__errs.push('error: ' + (e.message || e.error)); });
@@ -18,7 +18,7 @@
 </head>
 <body>
 
-<canvas id="gl" aria-label="3D 얼굴"></canvas>
+<canvas id="gl" aria-label="3D 모델"></canvas>
 
 <header class="top">
   <div class="brand"><span class="mark"></span><span>미세표정 3D</span><span class="tag">407</span></div>
@@ -28,6 +28,11 @@
     <button id="tab-lab" class="tab" role="tab" aria-selected="false">실험실</button>
   </nav>
 </header>
+
+<div id="view-switch" class="view-switch" role="group" aria-label="모델 보기">
+  <button id="view-face" class="on" aria-pressed="true">얼굴</button>
+  <button id="view-body" aria-pressed="false">전신</button>
+</div>
 
 <div id="load" class="load">
   <div class="load-in">
@@ -79,8 +84,10 @@
     <label class="opt">범위
       <select id="opt-scope" class="sel">
         <option value="core">핵심 16종</option>
-        <option value="direct">3D 구현 전체</option>
-        <option value="partial">부분 구현 포함</option>
+        <option value="direct">얼굴 3D 구현</option>
+        <option value="partial">얼굴 부분 포함</option>
+        <option value="body">전신 3D 전체</option>
+        <option value="all">얼굴+전신 전체</option>
       </select>
     </label>
     <label class="opt">부위
@@ -94,7 +101,7 @@
       <button data-noise="0">없음</button><button data-noise="0.25" class="on">보통</button><button data-noise="0.45">많음</button>
     </div>
   </div>
-  <p class="note" id="q-pool-note">얼굴 전용 3D 모델 · 전신·손 동작 없음 · 강도는 실제보다 과장될 수 있음 · <button class="link info-open">자세히</button></p>
+  <p class="note" id="q-pool-note">얼굴 3D + 전신 3D 뼈대 모델 · 강도는 실제보다 과장될 수 있음 · <button class="link info-open">자세히</button></p>
 </section>
 
 <!-- ───────── 도감 ───────── -->
@@ -106,7 +113,7 @@
     <div id="c-parts" class="chips"></div>
     <div id="c-status" class="seg wrap"></div>
     <div id="c-list" class="clist"></div>
-    <p class="note">3D 구현·부분 구현 항목을 누르면 얼굴에서 바로 재생됩니다 · <button class="link info-open">자세히</button></p>
+    <p class="note">얼굴 3D·전신 3D 항목을 누르면 해당 모델에서 바로 재생됩니다 · <button class="link info-open">자세히</button></p>
   </div>
   <div id="c-detail" hidden>
     <div class="row status-row"><span id="d-num" class="status mono"></span><button id="d-close" class="link">← 목록으로</button></div>
@@ -125,7 +132,8 @@
         <button id="d-play025" class="btn ghost">0.25× 슬로우</button>
         <button id="d-peak" class="btn ghost">피크 고정</button>
       </div>
-      <div class="d-bs-head mini">적용 블렌드셰이프</div>
+      <div id="d-cams" class="chips cams" hidden></div>
+      <div class="d-bs-head mini" id="d-bs-head">적용 블렌드셰이프</div>
       <div id="d-bs" class="values"></div>
     </div>
     <div class="actions small wrap nav-row">
@@ -151,16 +159,17 @@
 <div id="info" class="modal" hidden>
   <div class="modal-in" role="dialog" aria-modal="true" aria-label="안내">
     <h2>이 프로토타입에 대해</h2>
-    <p>실제 사람 얼굴을 스캔한 반실사 3D 두상(Face Cap 제공, three.js 예제 모델)을 Three.js WebGL로 렌더링합니다. ARKit 블렌드셰이프 52종이 모두 들어 있어 눈썹·눈꺼풀·볼·입술·턱의 미세한 변화를 실시간 조합으로 만들 수 있습니다.</p>
-    <p><strong>407 도감</strong> — 《FBI 관찰의 기술》의 407개 비언어 신호를 번호·짧은 신호명·부위·한 줄 요약으로 정리하고, 얼굴 전용 모델로 <strong>3D 구현</strong>(81) · <strong>부분 구현</strong>(44) · <strong>추가 요소 필요</strong>(80) · <strong>전신 필요</strong>(202)로 정직하게 나눴습니다. 부분 구현 항목은 무엇이 빠지는지 각 항목에 적어 두었고, 추가 요소·전신 필요 항목은 얼굴 모델로 억지 재생하지 않고 이유만 안내합니다.</p>
-    <p><strong>솔직한 한계</strong> — 얼굴 전용 모델입니다. 전신·손·어깨·머리카락·소품·소리가 없고, 동공 크기·홍조·땀·눈물·정맥·치아/혀의 세부 움직임은 표현하지 못합니다. 훈련의 미세표정 강도(0.18–0.50)는 실제보다 크게 과장되어 있으니, 실제 사람에게서는 더 작고 짧게 나타난다고 보고 훈련하세요.</p>
-    <p><strong>라운드 구조</strong> — 매 라운드 베이스라인(깜빡임 간격·시선·고개 기울기·호흡·좌우 비대칭)을 새로 뽑고, 무작위 시점에 0.3~0.8초짜리 미세표정 이탈(또는 깜빡임·시선·고개 같은 노이즈)이 나타납니다. 베이스라인과 다른 점만 골라내는 것이 목표입니다.</p>
-    <p><strong>모델 출처</strong> — three.js 예제 <code>examples/models/gltf/facecap.glb</code> (MIT 라이선스 three.js 저장소 배포, 모델 제공: Face Cap · bannaflak.com/face-cap). 파일 크기 332,808바이트, 52개 morph target, KTX2 텍스처 + Meshopt 압축.</p>
+    <p>실제 사람 얼굴을 스캔한 반실사 3D 두상(Face Cap 제공, three.js 예제 모델)과 <strong>전신 3D 뼈대 리그</strong>(three.js 예제 Xbot, Mixamo 스켈레톤)를 Three.js WebGL로 렌더링합니다. 얼굴은 ARKit 블렌드셰이프 52종, 전신은 목·어깨·팔·손가락(5지)·척추·골반·다리·발가락까지 본 회전·관절 IK로 자세를 만듭니다.</p>
+    <p><strong>407 도감</strong> — 《FBI 관찰의 기술》의 407개 비언어 신호를 번호·짧은 신호명·부위·한 줄 요약으로 정리하고, <strong>얼굴 3D 81 + 얼굴 부분 44 + 전신 3D 179 + 전신 부분 57 + 추가 요소 필요 46 = 407</strong>로 정직하게 나눴습니다. 부분 구현 항목은 무엇이 빠지는지 각 항목에 적어 두었고, 추가 요소 필요 항목은 억지 재생 없이 이유만 안내합니다.</p>
+    <p><strong>보기 전환</strong> — 상단 왼쪽 <code>얼굴 / 전신</code> 버튼으로 두 모델을 오갑니다. 도감에서 항목을 누르면 그 항목의 모델(얼굴·전신)과 카메라 프리셋으로 자동 전환됩니다. 전신 보기는 전신·상반신·손·얼굴 접촉·하체·발 프리셋이 있고 자유 회전·줌도 됩니다.</p>
+    <p><strong>솔직한 한계</strong> — 얼굴 모델에는 머리카락·소품·소리가 없고 동공 크기·홍조·땀·눈물·정맥은 표현하지 못합니다. 전신 뼈대는 사람 스캔이 아닌 단순 로봇 마네킹(Xbot)이라 피부·체모·얼굴 표정·소품(넥타이·목걸이·반지·의자·테이블 등)·상대방이 없고, 손가락은 굵고 접촉이 정확하지 않습니다. 그런 항목은 전신 부분으로 두고 빠진 요소를 적었습니다. 훈련의 강도는 실제보다 크게 과장되어 있으니, 실제 사람에게서는 더 작고 짧게 나타난다고 보고 훈련하세요.</p>
+    <p><strong>라운드 구조</strong> — 매 라운드 베이스라인(얼굴: 깜빡임 간격·시선·고개 기울기, 전신: 호흡·무게중심·고개 흔들림)을 새로 뽑고, 무작위 시점에 짧은 이탈(또는 노이즈)이 나타납니다. 베이스라인과 다른 점만 골라내는 것이 목표입니다.</p>
+    <p><strong>모델 출처</strong> — 얼굴: three.js 예제 <code>examples/models/gltf/facecap.glb</code> (three.js MIT, 모델 제공 Face Cap · bannaflak.com/face-cap). 전신: three.js 예제 <code>examples/models/gltf/Xbot.glb</code> (three.js r187 저장소, MIT License; 모델 출처 Mixamo — three.js 예제 페이지에 "model from mixamo.com" 크레딧). 67개 조인트(손가락 4관절×5지×2손, 발가락 포함), 파일 크기 2,930,032바이트.</p>
     <p><button class="link" id="btn-reset-stats">훈련 기록 초기화</button></p>
     <div class="actions"><button class="btn ghost" id="btn-info-close">닫기</button></div>
   </div>
 </div>
 
-<script type="module" src="./app.js?v=8"></script>
+<script type="module" src="./app.js?v=9"></script>
 </body>
 </html>

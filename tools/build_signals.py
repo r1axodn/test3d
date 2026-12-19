@@ -819,42 +819,133 @@ for line in BODY.splitlines():
     n, title, summary = line.split("|")
     body(n, title, summary)
 
+# ───────────────────────────── full-body (Xbot skeleton) recipes ─────────────────────────────
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import body_recipes as BR
+
+BR.check_all()
+
+BONES = {
+    "Hips", "Spine", "Spine1", "Spine2", "Neck", "Head",
+    "LeftShoulder", "RightShoulder", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm",
+    "LeftHand", "RightHand", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg",
+    "LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase",
+}
+CAMS = {"upper", "hands", "head_touch", "full", "lower", "feet"}
+
+def _swap_lr(n):
+    if n.endswith("L"):
+        return n[:-1] + "R"
+    if n.endswith("R"):
+        return n[:-1] + "L"
+    return n
+
+ANCHORS = set(BR.TOUCH.keys())
+for a in list(ANCHORS):
+    ANCHORS.add(_swap_lr(a))
+ANCHORS |= {"crossL", "crossR", "behindHeadL"}
+
+def validate_body_recipe(num, r):
+    assert isinstance(r, dict), num
+    assert r.get("cam") in CAMS, (num, r.get("cam"))
+    assert 0.4 <= r["dur"] <= 4.0 and 0.05 <= r["atk"] <= 0.48 and 0.05 <= r["dec"] <= 0.48, num
+    for k in r.get("b", {}):
+        assert k in BONES, (num, k)
+    for k in ("hL", "hR"):
+        if k in r:
+            h = r[k]
+            assert h["a"] in ANCHORS, (num, k, h["a"])
+            assert 0.0 <= h["curl"] <= 1.0, (num, k)
+            assert "off" not in h or (len(h["off"]) == 3 and max(abs(v) for v in h["off"]) <= 0.5), (num, k)
+    for o in r.get("o", []):
+        k = o["k"]
+        assert k in BONES or k in ("hips", "hL", "hR"), (num, k)
+        assert o["n"] >= 1 and o["amp"] != 0 and o["w"] in ("sin", "abs"), (num, o)
+    if "hips" in r:
+        assert max(abs(v) for v in r["hips"]) <= 0.5, num
+
+for it in items:
+    num = it["num"]
+    if num in BR.UPGRADES:
+        up = BR.UPGRADES[num]
+        it["status"] = up["status"]
+        it["model"] = "body"
+        if up.get("note"):
+            it["note"] = up["note"]
+        elif "note" in it:
+            del it["note"]
+        it["recipe"] = up["recipe"]
+        validate_body_recipe(num, it["recipe"])
+    elif int(num) > 205:
+        sp = BR.BODY_SPEC[num]
+        if sp["recipe"] is None:
+            it["status"] = "needs_extra"
+            it.pop("recipe", None)
+            it.pop("model", None)
+            it["note"] = sp["note"]
+        else:
+            it["status"] = sp["status"]
+            it["model"] = "body"
+            if sp.get("note"):
+                it["note"] = sp["note"]
+            else:
+                it.pop("note", None)
+            it["recipe"] = sp["recipe"]
+            validate_body_recipe(num, it["recipe"])
+    else:
+        # 001~205 direct/partial keep their face recipes exactly as they were
+        assert it["status"] in ("direct", "partial", "needs_extra"), (num, it["status"])
+        if it["status"] in ("direct", "partial"):
+            r = it["recipe"]
+            assert r and (r.get("bs") or r.get("blinks") or r.get("gaze") or r.get("head")), num
+            assert r.get("dur", 0) > 0.05, num
+            it["model"] = "face"
+            assert "note" not in it or it["status"] == "partial"
+        else:
+            assert it.get("note"), num
+
 # ───────────────────────────── validate ─────────────────────────────
 items.sort(key=lambda x: x["num"])
 assert len(items) == 407, len(items)
 seen = set()
+body_recipe_sigs = set()
 for i, it in enumerate(items):
     expect = f"{i+1:03d}"
     assert it["num"] == expect, (it["num"], expect)
     assert it["num"] not in seen
     seen.add(it["num"])
-    n = i + 1
-    if n <= 205:
-        assert it["status"] in ("direct", "partial", "needs_extra"), (it["num"], it["status"])
-        if it["status"] in ("direct", "partial"):
-            r = it["recipe"]
-            assert r and (r.get("bs") or r.get("blinks") or r.get("gaze") or r.get("head")), it["num"]
-            assert r.get("dur", 0) > 0.05, it["num"]
-            for k in r.get("bs", {}):
-                assert k.endswith("_L") or k.endswith("_R") or k in {
-                    "browInnerUp", "cheekPuff", "jawOpen", "jawForward", "jawLeft", "jawRight", "mouthFunnel",
-                    "mouthPucker", "mouthLeft", "mouthRight", "mouthRollUpper", "mouthRollLower", "mouthShrugUpper",
-                    "mouthShrugLower", "mouthClose", "tongueOut"}, (it["num"], k)
-        else:
-            assert it.get("note")
+    if it["status"] in ("body_direct", "body_partial"):
+        assert it.get("model") == "body" and it.get("recipe"), it["num"]
+        sig = json.dumps(it["recipe"], sort_keys=True, ensure_ascii=False)
+        assert sig not in body_recipe_sigs, ("duplicate body recipe", it["num"])
+        body_recipe_sigs.add(sig)
+        if it["status"] == "body_partial":
+            assert it.get("note"), it["num"]
+    elif it["status"] in ("direct", "partial"):
+        assert it.get("model") == "face" and int(it["num"]) <= 205, it["num"]
     else:
-        assert it["status"] == "needs_body", it["num"]
+        assert it["status"] == "needs_extra" and it.get("note"), it["num"]
 
 from collections import Counter
 counts = Counter(it["status"] for it in items)
-face_counts = Counter(it["status"] for it in items if int(it["num"]) <= 205)
 part_counts = Counter(it["part"] for it in items)
+total = len(items)
+counts_out = {
+    "face_direct": counts.get("direct", 0),
+    "face_partial": counts.get("partial", 0),
+    "body_direct": counts.get("body_direct", 0),
+    "body_partial": counts.get("body_partial", 0),
+    "needs_extra": counts.get("needs_extra", 0),
+    "total": total,
+}
+assert sum(v for k, v in counts_out.items() if k != "total") == total
 
 out = {
-    "schema": "fbi-observation-407/v1",
-    "title": "《FBI 관찰의 기술》 407 신호 도감 — 3D 매핑",
-    "note": "항목 번호·짧은 신호명·부위·자체 요약·3D 구현 상태·ARKit 레시피만 수록. 책 원문 문장·스캔 이미지 없음.",
-    "counts": dict(counts),
+    "schema": "fbi-observation-407/v2",
+    "title": "《FBI 관찰의 기술》 407 신호 도감 — 3D 매핑 (얼굴 + 전신 뼈대)",
+    "note": "항목 번호·짧은 신호명·부위·자체 요약·3D 구현 상태·얼굴(ARKit 블렌드셰이프)·전신(뼈대 각도/손 IK) 레시피만 수록. 책 원문 문장·스캔 이미지 없음.",
+    "counts": counts_out,
     "parts": [p for p, _, _ in PART_RANGES],
     "items": items,
 }
@@ -863,6 +954,6 @@ path = os.path.join(os.path.dirname(__file__), "..", "data", "signals-407.json")
 with open(path, "w", encoding="utf-8") as f:
     json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
 print("wrote", os.path.normpath(path), os.path.getsize(path), "bytes")
-print("counts", dict(counts))
-print("face", dict(face_counts))
+print("counts", counts_out)
 print("parts", dict(part_counts))
+print("body recipes", len(body_recipe_sigs), "unique")
