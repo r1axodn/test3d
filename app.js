@@ -1000,6 +1000,28 @@ function anchorBoneQ(name, out) {
 }
 
 // 현재 재생 중인 몸 스크립트(sc)와 시각(t)으로 가이드 오버레이를 갱신
+// 실제 손끝(검지·중지·엄지 관절)의 현재 월드 위치를 접촉점으로 삼고, osc 변위로 궤적을 그린다.
+const GUIDE_BONE = {
+  pt: { L: ['LeftHandIndex3'], R: ['RightHandIndex3'] },
+  pinch: { L: ['LeftHandThumb3', 'LeftHandIndex3'], R: ['RightHandThumb3', 'RightHandIndex3'] },
+  mid: { L: ['LeftHandIndex3', 'LeftHandMiddle3', 'LeftHandRing3', 'LeftHandPinky3'], R: ['RightHandIndex3', 'RightHandMiddle3', 'RightHandRing3', 'RightHandPinky3'] },
+  palm: { L: ['LeftHand', 'LeftHandMiddle1'], R: ['RightHand', 'RightHandMiddle1'] },
+};
+const _gpA = new THREE.Vector3(), _gpB = new THREE.Vector3(), _gpC = new THREE.Vector3();
+
+function handContactPoint(side, hs, out) {
+  let keys;
+  if (hs.pinch >= 0.5) keys = GUIDE_BONE.pinch[side];
+  else if (hs.pt) keys = GUIDE_BONE.pt[side];
+  else if (hs.curl <= 0.5) keys = GUIDE_BONE.palm[side];
+  else keys = GUIDE_BONE.mid[side];
+  out.set(0, 0, 0); let n = 0;
+  for (const k of keys) { const b = BONES[k]; if (!b) continue; b.getWorldPosition(_gpA); out.add(_gpA); n++; }
+  if (!n) return null;
+  out.multiplyScalar(1 / n);
+  return out;
+}
+
 function updateGuide(sc, t) {
   const G = GUIDE; if (!G.ready) return;
   const hide = () => { if (G.group.visible) { G.group.visible = false; for (const m of G.rings) m.visible = false; for (const m of G.halos) m.visible = false; for (const m of G.dots) m.visible = false; for (const m of G.lines) m.visible = false; } };
@@ -1007,50 +1029,47 @@ function updateGuide(sc, t) {
   const rc = sc.recipe;
   const dur = Math.max(0.001, sc.dur || 1), tStart = sc.tStart || 0;
   const u = clamp((t - tStart) / dur, 0, 1);
-  const ev = (t >= tStart && t <= tStart + dur) ? envU(u, clamp(sc.atk != null ? sc.atk : 0.3, 0.04, 0.48), clamp(sc.dec != null ? sc.dec : 0.32, 0.04, 0.48)) : 0;
+  const env = (uu) => envU(uu, clamp(sc.atk != null ? sc.atk : 0.3, 0.04, 0.48), clamp(sc.dec != null ? sc.dec : 0.32, 0.04, 0.48));
+  const ev = (t >= tStart && t <= tStart + dur) ? env(u) : 0;
+  const kh = clamp((sc.k == null ? 1 : sc.k) * 1.12, 0, 1);
   G.group.visible = true;
   let nr = 0, nd = 0, nl = 0, nh = 0;
   for (const side of ['L', 'R']) {
     const hs = rc['h' + side]; if (!hs) continue;
-    const aw = anchorWorld(hs.a, new THREE.Vector3()); if (!aw) continue;
     const bq = anchorBoneQ(hs.a, new THREE.Quaternion()); if (!bq) continue;
-    const oscs = (rc.o || []).filter((o) => o.k === 'h' + side);
+    const cp = handContactPoint(side, hs, new THREE.Vector3()); if (!cp) continue;
     const shown = clamp(0.42 + 0.58 * ev, 0, 1);
     // 접촉 링 (카메라 빌보드)
     if (nr < G_MAX_RINGS) {
       const ring = G.rings[nr++]; ring.visible = true;
-      ring.position.copy(aw); ring.quaternion.copy(camera.quaternion);
+      ring.position.copy(cp); ring.quaternion.copy(camera.quaternion);
       const k = (hs.pinch >= 0.5 ? 0.78 : 1) * (0.88 + 0.22 * ev);
       ring.scale.setScalar(k); ring.material.opacity = shown;
     }
-    // 넓은 손바닥/손끝 쓸기: 부드러운 할로
+    // 넓은 손바닥/손끝 접촉: 부드러운 할로
     if (hs.pinch < 0.5 && !hs.pt && hs.curl <= 0.6 && nh < G.halos.length) {
       const h = G.halos[nh++]; h.visible = true;
-      h.position.copy(aw); h.quaternion.copy(camera.quaternion); h.scale.setScalar(0.9 + 0.35 * ev);
+      h.position.copy(cp); h.quaternion.copy(camera.quaternion); h.scale.setScalar(0.9 + 0.35 * ev);
       h.material.opacity = 0.07 + 0.11 * ev;
     }
-    // 핀치: 두 접점 점 (엄지·검지)
-    if (hs.pinch >= 0.5 && nd < G_MAX_DOTS) {
-      const off = new THREE.Vector3(0.0125, 0, 0).applyQuaternion(bq);
-      for (const sgn of [1, -1]) {
+    // 핀치: 엄지·검지 두 점
+    if (hs.pinch >= 0.5) {
+      for (const k of GUIDE_BONE.pinch[side]) {
         if (nd >= G_MAX_DOTS) break;
+        const b = BONES[k]; if (!b) continue;
         const d = G.dots[nd++]; d.visible = true;
-        d.position.copy(aw).addScaledVector(off, sgn); d.quaternion.copy(camera.quaternion);
-        d.scale.setScalar(0.55 + 0.25 * ev); d.material.opacity = shown;
+        b.getWorldPosition(d.position); d.quaternion.copy(camera.quaternion);
+        d.scale.setScalar(0.5 + 0.22 * ev); d.material.opacity = shown;
       }
     }
+    const oscs = (rc.o || []).filter((o) => o.k === 'h' + side);
     if (!oscs.length) continue;
-    // 궤적: p(uj) = anchor + Σ axis_i·amp_i·s_i(uj)
-    const axes = oscs.map((o) => {
-      const axw = new THREE.Vector3(o.ax[0], o.ax[1], o.ax[2]).applyQuaternion(bq);
-      return { axw, amp: o.amp, n: o.n, abs: o.w === 'abs' };
-    });
+    const axes = oscs.map((o) => ({ axw: new THREE.Vector3(o.ax[0], o.ax[1], o.ax[2]).applyQuaternion(bq), amp: o.amp, n: o.n, abs: o.w === 'abs' }));
+    const sVal = (o, uu) => (o.abs ? Math.abs(Math.sin(Math.PI * o.n * uu)) : Math.sin(TAU * o.n * uu));
+    // 궤적: p(uu) = 현재 손끝 + kh·Σ axw·amp·(s(uu) − s(u))
     const ptAt = (uu, out) => {
-      out.copy(aw);
-      for (const o of axes) {
-        const s = o.abs ? Math.abs(Math.sin(Math.PI * o.n * uu)) : Math.sin(TAU * o.n * uu);
-        out.addScaledVector(o.axw, o.amp * s);
-      }
+      out.copy(cp);
+      for (const o of axes) out.addScaledVector(o.axw, kh * o.amp * (sVal(o, uu) - sVal(o, u)));
       return out;
     };
     if (nl < G_MAX_LINES) {
@@ -1061,18 +1080,15 @@ function updateGuide(sc, t) {
       pos.needsUpdate = true; ln.geometry.setDrawRange(0, G_LINE_PTS);
       ln.material.opacity = 0.34 + 0.5 * ev;
     }
-    // 극점(최대 변위)과 화살촉 — abs(두드림): 한쪽 →, sin(왕복): 양쪽 ↔
-    const peak = new THREE.Vector3(), tmp = new THREE.Vector3();
-    let best = -1, bestU = 0, minD = 0, minU = 0;
-    for (let j = 0; j <= 32; j++) {
-      ptAt(j / 32, tmp); const dd = tmp.distanceTo(aw);
-      if (dd > best) { best = dd; bestU = j / 32; }
-    }
-    ptAt(bestU, peak);
-    const dir = peak.clone().sub(aw);
+    // 극점(손끝 기준 최대 변위)과 화살촉
+    const tmp = new THREE.Vector3(); let best = -1, bestU = 0;
+    for (let j = 0; j <= 32; j++) { ptAt(j / 32, tmp); const dd = tmp.distanceTo(cp); if (dd > best) { best = dd; bestU = j / 32; } }
+    const peak = ptAt(bestU, new THREE.Vector3());
+    const dir = peak.clone().sub(cp);
     if (dir.lengthSq() > 1e-8 && best > 0.004) {
       dir.normalize();
-      const perp = new THREE.Vector3().crossVectors(dir, camera.getWorldDirection(new THREE.Vector3())).normalize();
+      const camDir = camera.getWorldDirection(new THREE.Vector3());
+      const perp = new THREE.Vector3().crossVectors(dir, camDir).normalize();
       const addArrow = (tip, d, len) => {
         if (nl >= G_MAX_LINES) return;
         const ln = G.lines[nl++]; ln.visible = true;
@@ -1083,24 +1099,15 @@ function updateGuide(sc, t) {
         pos.needsUpdate = true; ln.geometry.setDrawRange(0, 3);
         ln.material.opacity = 0.4 + 0.5 * ev;
       };
-      addArrow(peak, dir, 0.014);
-      const isAbs = axes.some((o) => o.abs);
-      if (!isAbs) {
+      addArrow(peak, dir, 1.4 * 0.014 / Math.max(0.01, best) + 0.006);
+      if (!axes.some((o) => o.abs)) {
         // sin 왕복: 반대쪽 극점에도 화살촉
         let bestNeg = -1, negU = 0;
-        for (let j = 0; j <= 32; j++) {
-          ptAt(j / 32, tmp); const sgn = tmp.clone().sub(aw).dot(dir);
-          if (-sgn > bestNeg) { bestNeg = -sgn; negU = j / 32; }
-        }
-        if (bestNeg > 0.004) { const tip2 = ptAt(negU, new THREE.Vector3()); addArrow(tip2, dir.clone().negate(), 0.014); }
+        for (let j = 0; j <= 32; j++) { ptAt(j / 32, tmp); const sg = tmp.clone().sub(cp).dot(dir); if (-sg > bestNeg) { bestNeg = -sg; negU = j / 32; } }
+        if (bestNeg > 0.004) { const tip2 = ptAt(negU, new THREE.Vector3()); addArrow(tip2, dir.clone().negate(), 1.4 * 0.014 / Math.max(0.01, bestNeg) + 0.006); }
       }
     }
-    // 이동점 (현재 위상)
-    if (nd < G_MAX_DOTS) {
-      const d = G.dots[nd++]; d.visible = true;
-      ptAt(u, d.position); d.quaternion.copy(camera.quaternion);
-      d.scale.setScalar(0.92 + 0.18 * ev); d.material.opacity = 0.4 + 0.6 * ev;
-    }
+    // 이동점: 절대 항상 손끝 위에 있으므로 링이 곧 이동점이다 → 별도 점은 작게 손끝에 표시
   }
   for (let i = nr; i < G.rings.length; i++) G.rings[i].visible = false;
   for (let i = nh; i < G.halos.length; i++) G.halos[i].visible = false;
@@ -2805,6 +2812,7 @@ async function boot() {
       else if (cam) frameBody(cam, false);
     },
     clearDebugPose() { dbgPose = null; },
+    poseNow(rc, frac) { dbgPose = { recipe: rc, frac: frac == null ? 0.5 : frac, guide: false }; const sc = makeDebugScript(rc); evaluateBody(sc, sc.dur * dbgPose.frac); applyBody(); return true; },
     // ── 진단용 튜닝 훅: 표면 레이캐스트 · 손끝 관통 측정
     probeSurface(ys, xs, zFrom) {
       const rc = new THREE.Raycaster(); const out = [];
@@ -2838,7 +2846,7 @@ async function boot() {
       const rc = new THREE.Raycaster(); const out = {};
       for (const side of ['L', 'R']) {
         for (const fn of ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']) {
-          const b = BONES[(side === 'L' ? 'LeftHand' : 'RightHand') + fn + '4']; if (!b) continue;
+          const b = BONES[(side === 'L' ? 'LeftHand' : 'RightHand') + fn + '3']; if (!b) continue;
           const p = new THREE.Vector3(); b.getWorldPosition(p);
           let best = Infinity, outside = true;
           for (const d of dirs) {
