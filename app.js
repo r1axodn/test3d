@@ -1118,7 +1118,7 @@ function initThree() {
       if (rawNames.length < 24) rawNames.push(o.name);
       let nm = o.name;
       const mi = nm.lastIndexOf('mixamorig');          // GLTFLoader sanitizes 'mixamorig:Hips' → 'mixamorigHips'
-      if (mi >= 0) nm = nm.slice(mi + 10);
+      if (mi >= 0) nm = nm.slice(mi + 9);   // 'mixamorig' is 9 chars
       nm = nm.replace(/^[:_\s]+/, '');
       if (!wanted.has(nm) || BONES[nm]) return;
       BONES[nm] = o;
