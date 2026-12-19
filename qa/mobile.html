@@ -3,5 +3,17 @@
 <title>QA · 390×844 mobile frame</title>
 <style>html,body{margin:0;background:#1b1d1c;overflow:hidden}iframe{width:390px;height:844px;border:0;display:block;background:#0e100f}</style>
 </head><body>
-<iframe id="m" src="../?qa=mobile" title="mobile 390x844"></iframe>
+<iframe id="m" title="mobile 390x844"></iframe>
+<script>
+  var q = {};
+  location.search.replace(/[?&]([^=&]+)=([^&]*)/g, function (_, k, v) { q[k] = decodeURIComponent(v); });
+  var f = document.getElementById('m');
+  f.src = '../?qa=mobile&v=' + Date.now() + (q.cat ? '&cat=' + q.cat : '');
+  f.addEventListener('load', function () {
+    if (!q.cat) return;
+    setTimeout(function () {
+      try { var m = f.contentWindow.__mn3d; if (m && m.info.modelReady && m.bodyInfo.ready) { m.setMode('catalog'); m.openCatalog(q.cat); if (q.frac) { m.cat.playing = false; var sc = m.cat.bodyScript; if (sc) m.cat.t = sc.tStart + sc.dur * parseFloat(q.frac); } } } catch (e) {}
+    }, 600);
+  });
+</script>
 </body></html>
