@@ -1312,8 +1312,8 @@ function initThree() {
     frameCamera = () => {
       if (view.mode !== 'face') return;
       const vp = viewportSetup();
-      const { w, hh, wide, fullW, fullH } = vp;
-      const targetH = (wide ? 0.56 : 0.42) * hh;
+      const { w, hh, wide, fullW, fullH, freeH } = vp;
+      const targetH = wide ? 0.56 * hh : Math.min(0.42 * hh, 0.80 * freeH);
       const targetW = (wide ? 0.52 : 0.64) * w;
       const tanHalf = Math.tan(camera.fov * D2R / 2);
       const effH = headSize.y * 0.60, effW = headSize.x * 0.76;
@@ -1419,12 +1419,21 @@ function viewportSetup() {
   const hh = canvas.clientHeight || window.innerHeight;
   const wide = w >= 900;
   const PW = wide ? 372 : 0;
-  const BH = wide ? 0 : Math.round(hh * 0.22);
+  let BH = wide ? 0 : Math.round(hh * 0.22);
+  if (!wide && sceneReady) {
+    // 모바일: 지금 열린 하단 시트 높이를 실측해 무대(가려지지 않은 영역) 한가운데로 모델을 올린다
+    const panel = document.querySelector('#panel-' + state.mode);
+    if (panel && !panel.hidden) {
+      const r = panel.getBoundingClientRect();
+      const overlap = Math.max(0, hh - r.top);
+      BH = Math.min(Math.round(overlap), Math.round(hh * 0.56));
+    }
+  }
   const fullW = w + PW, fullH = hh + BH;
   camera.aspect = fullW / fullH;
   camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
   camera.updateProjectionMatrix();
-  return { w, hh, wide, PW, BH, fullW, fullH };
+  return { w, hh, wide, PW, BH, fullW, fullH, freeH: hh - BH };
 }
 
 const BODY_CAMS = {
@@ -1442,10 +1451,10 @@ function frameBody(preset, animate = true) {
   if (!bodyReady) return;
   preset = BODY_CAMS[preset] ? preset : 'full';
   view.cam = preset;
-  const { w, hh, wide, fullW, fullH } = viewportSetup();
+  const { w, hh, wide, fullW, fullH, freeH } = viewportSetup();
   const c = BODY_CAMS[preset];
   const tanHalf = Math.tan(camera.fov * D2R / 2);
-  const targetH = (wide ? 0.76 : 0.60) * hh;
+  const targetH = wide ? 0.76 * hh : Math.min(0.60 * hh, 0.84 * freeH);
   const targetW = (wide ? 0.70 : 0.80) * w;
   const regionH = c.y1 - c.y0, regionW = c.xw;
   const dH = regionH * fullH / (2 * tanHalf * targetH);
