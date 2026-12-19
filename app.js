@@ -1,0 +1,890 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ─────────────────────────────────────────────── helpers
+const TAU = Math.PI * 2;
+const D2R = Math.PI / 180;
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const f2 = (v) => (Math.round(v * 100) / 100).toFixed(2);
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ─────────────────────────────────────────────── signal dictionary (ARKit 52 recipes)
+const SIGNALS = [
+  { id: 'browInner', name: '눈썹 안쪽 올림', emo: '슬픔 · 불안',
+    hint: '양쪽 눈썹 안쪽 끝만 위로 들린다. 슬픔·걱정·불안을 억누를 때 나온다.',
+    recipe: { browInnerUp: 1.0, browOuterUp_L: 0.10, browOuterUp_R: 0.10 } },
+  { id: 'browDown', name: '미간 찌푸림', emo: '분노 · 집중',
+    hint: '양쪽 눈썹이 안쪽으로 내려가 미간에 힘이 들어간다. 분노·불쾌·강한 집중.',
+    recipe: { browDown_L: 0.92, browDown_R: 0.92, noseSneer_L: 0.15, noseSneer_R: 0.15 } },
+  { id: 'browOneUp', name: '한쪽 눈썹 올림', emo: '의심 · 회의', side: true,
+    hint: '한쪽 눈썹만 위로 올라간다. 의문·회의·반신반의.',
+    recipe: (s) => { const r = { browInnerUp: 0.2, ['browDown_' + (s === 'L' ? 'R' : 'L')]: 0.08 }; r['browOuterUp_' + s] = 1.0; return r; } },
+  { id: 'eyeWide', name: '눈 크게 뜸', emo: '놀람 · 공포',
+    hint: '윗눈꺼풀이 올라가 흰자를 더 드러낸다. 놀람·두려움·갑작스러운 주의.',
+    recipe: { eyeWide_L: 0.85, eyeWide_R: 0.85, browInnerUp: 0.2, browOuterUp_L: 0.15, browOuterUp_R: 0.15 } },
+  { id: 'eyeSquint', name: '눈 가늘게 찡그림', emo: '의심 · 집중',
+    hint: '눈을 가늘게 뜨고 아랫눈꺼풀에 힘이 들어간다. 의심·집중·불신.',
+    recipe: { eyeSquint_L: 0.92, eyeSquint_R: 0.92, cheekSquint_L: 0.16, cheekSquint_R: 0.16 } },
+  { id: 'eyeTight', name: '눈꺼풀 꾹 감음', emo: '억제 · 고통',
+    hint: '눈을 완전히 감지 않고 힘 있게 감는다. 고통·불쾌한 것을 참는 중.',
+    recipe: { eyeBlink_L: 0.9, eyeBlink_R: 0.9, browDown_L: 0.25, browDown_R: 0.25 } },
+  { id: 'smileOne', name: '한쪽 입꼬리 올림', emo: '경멸 · 우월감', side: true,
+    hint: '한쪽 입꼬리만 올라간다. 경멸·비웃음·우월감의 대표 신호.',
+    recipe: (s) => { const r = { ['eyeSquint_' + s]: 0.1 }; r['mouthSmile_' + s] = 0.98; r['mouthDimple_' + s] = 0.3; return r; } },
+  { id: 'upperLipUp', name: '윗입술 올림', emo: '혐오',
+    hint: '윗입술이 들리며 코 옆이 함께 당겨진다. 혐오·역겨움.',
+    recipe: { mouthUpperUp_L: 0.88, mouthUpperUp_R: 0.88, noseSneer_L: 0.38, noseSneer_R: 0.38 } },
+  { id: 'noseSneer', name: '코 찡그림', emo: '혐오 · 불쾌',
+    hint: '코 옆과 콧등이 찡그려진다. 강한 혐오·경멸적 불쾌.',
+    recipe: { noseSneer_L: 0.95, noseSneer_R: 0.95, mouthUpperUp_L: 0.2, mouthUpperUp_R: 0.2 } },
+  { id: 'lipPress', name: '입술 압착', emo: '억제 · 불쾌',
+    hint: '입술을 안으로 꾹 다문다. 말하고 싶은 것을 참거나 불만을 억누르는 중.',
+    recipe: { mouthPress_L: 0.95, mouthPress_R: 0.95, mouthShrugLower: 0.2, mouthRollLower: 0.18 } },
+  { id: 'jawOpenSmall', name: '입술 살짝 벌림', emo: '당황 · 놀람', gain: 1.35,
+    hint: '입이 살짝 벌어져 입술 사이 틈이 보인다. 당황·갑작스러운 놀람·말을 잃음.',
+    recipe: { jawOpen: 0.4, mouthShrugUpper: 0.15, browInnerUp: 0.1 } },
+  { id: 'frown', name: '입꼬리 내림', emo: '슬픔 · 불쾌',
+    hint: '양쪽 입꼬리가 내려간다. 슬픔·불쾌·체념.',
+    recipe: { mouthFrown_L: 0.95, mouthFrown_R: 0.95 } },
+  { id: 'stretchOne', name: '한쪽 입술 당김', emo: '억제된 웃음 · 불안', side: true,
+    hint: '한쪽 입술이 옆으로 당겨진다. 웃음을 참거나 불안·초조할 때.',
+    recipe: (s) => { const r = {}; r['mouthStretch_' + s] = 0.92; r['mouthDimple_' + s] = 0.22; return r; } },
+  { id: 'jawForward', name: '턱 앞으로 내밂', emo: '결의 · 분노', gain: 1.15,
+    hint: '아랫턱이 앞으로 살짝 나오며 입술이 굳는다. 분노·결의·고집.',
+    recipe: { jawForward: 0.78, mouthPress_L: 0.3, mouthPress_R: 0.3 } },
+  { id: 'cheekPuff', name: '뺨 부풂', emo: '참기 · 불만',
+    hint: '양쪽 뺨이 부풀어 오른다. 울음·웃음·불만을 꾹 참는 중.',
+    recipe: { cheekPuff: 0.95, mouthPress_L: 0.15, mouthPress_R: 0.15 } },
+  { id: 'lowerLipDown', name: '아랫입술 내림', emo: '불쾌 · 혐오',
+    hint: '아랫입술이 내려가 아랫니 쪽이 드러난다. 불쾌·혐오·비꼼.',
+    recipe: { mouthLowerDown_L: 0.88, mouthLowerDown_R: 0.88, mouthFrown_L: 0.2, mouthFrown_R: 0.2 } },
+];
+const SIGNAL_BY_ID = Object.fromEntries(SIGNALS.map((s) => [s.id, s]));
+const NOISE_KO = { blink: '단순 눈 깜빡임', gaze: '시선 이동', head: '고개 움직임', nothing: '아무 변화 없음' };
+
+const LAB_PRESETS = [
+  { name: '억제된 분노', vals: { browDown_L: 0.35, browDown_R: 0.35, eyeSquint_L: 0.25, eyeSquint_R: 0.25, mouthPress_L: 0.4, mouthPress_R: 0.4, jawForward: 0.12 } },
+  { name: '미세 혐오', vals: { noseSneer_L: 0.35, noseSneer_R: 0.35, mouthUpperUp_L: 0.3, mouthUpperUp_R: 0.3, cheekSquint_L: 0.15, cheekSquint_R: 0.15 } },
+  { name: '편측 경멸', vals: { mouthSmile_L: 0.42, mouthDimple_L: 0.18, eyeSquint_L: 0.1 } },
+  { name: '불안', vals: { browInnerUp: 0.4, eyeWide_L: 0.18, eyeWide_R: 0.18, mouthStretch_L: 0.15, mouthStretch_R: 0.15 } },
+  { name: '슬픔 억제', vals: { browInnerUp: 0.35, mouthFrown_L: 0.25, mouthFrown_R: 0.25, eyeBlink_L: 0.12, eyeBlink_R: 0.12 } },
+  { name: '놀람', vals: { eyeWide_L: 0.45, eyeWide_R: 0.45, browOuterUp_L: 0.25, browOuterUp_R: 0.25, jawOpen: 0.22 } },
+];
+
+const LAB_GROUPS = [
+  { title: '눈썹', names: ['browInnerUp', 'browDown_L', 'browDown_R', 'browOuterUp_L', 'browOuterUp_R'] },
+  { title: '눈', names: ['eyeBlink_L', 'eyeBlink_R', 'eyeWide_L', 'eyeWide_R', 'eyeSquint_L', 'eyeSquint_R'] },
+  { title: '볼 · 코', names: ['cheekPuff', 'cheekSquint_L', 'cheekSquint_R', 'noseSneer_L', 'noseSneer_R'] },
+  { title: '입', names: ['mouthSmile_L', 'mouthSmile_R', 'mouthFrown_L', 'mouthFrown_R', 'mouthPress_L', 'mouthPress_R', 'mouthUpperUp_L', 'mouthUpperUp_R', 'mouthLowerDown_L', 'mouthLowerDown_R', 'mouthStretch_L', 'mouthStretch_R', 'mouthDimple_L', 'mouthDimple_R'] },
+  { title: '턱', names: ['jawOpen', 'jawForward', 'jawLeft', 'jawRight'] },
+  { title: '기타 · 눈동자 · 혀', extra: true, names: ['mouthPucker', 'mouthFunnel', 'mouthLeft', 'mouthRight', 'mouthShrugUpper', 'mouthShrugLower', 'mouthRollUpper', 'mouthRollLower', 'mouthClose', 'eyeLookUp_L', 'eyeLookUp_R', 'eyeLookDown_L', 'eyeLookDown_R', 'eyeLookIn_L', 'eyeLookIn_R', 'eyeLookOut_L', 'eyeLookOut_R', 'tongueOut'] },
+];
+
+// ─────────────────────────────────────────────── state
+const SKEY = 'mn3d_stats_v1';
+const state = {
+  mode: 'quiz',
+  phase: 'live',            // live | sheet | reveal (quiz) / lab
+  round: null,
+  t: 0,
+  tapT: null,
+  last: null,
+  replay: { t: 0, t0: 0, t1: 0, rate: 0.25, playing: false },
+  opts: { intensity: 0.30, noiseRate: 0.25 },
+  stats: { n: 0, ok: 0, wrong: 0, miss: 0, rtSum: 0, rtN: 0 },
+  lab: { intensity: 1.0, values: null, showAll: false },
+  idle: null,
+  clockTime: 0,
+};
+
+function loadStats() { try { const o = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (o && typeof o.n === 'number') Object.assign(state.stats, o); } catch (e) { /* ignore */ } }
+function saveStats() { try { localStorage.setItem(SKEY, JSON.stringify(state.stats)); } catch (e) { /* ignore */ } }
+
+// ─────────────────────────────────────────────── model / scene globals
+let IDX = {};            // blendshape name → influence index
+let NAME_OF = [];        // index → name
+let N = 0;
+let W = null;            // per-frame weight buffer
+let infl = null;         // morphTargetInfluences
+let eyeL = null, eyeR = null, baseEyeL = null, baseEyeR = null;
+let rig = null, modelRoot = null, modelReady = false;
+let headCenter = new THREE.Vector3(), headSize = new THREE.Vector3();
+let renderer = null, scene = null, camera = null, controls = null;
+let frameCamera = () => {};
+
+const POSE = { gx: 0, gy: 0, hx: 0, hy: 0, hz: 0 };
+
+// ─────────────────────────────────────────────── script generation
+function envFn(u, dur) {
+  const a = Math.min(0.085, dur * 0.28);
+  const r = Math.min(0.11, dur * 0.32);
+  if (u < a) return smooth(u / a);
+  if (u > dur - r) return smooth((dur - u) / r);
+  return 1;
+}
+
+function genBlinkList(rng, avoid) {
+  const list = [];
+  let t = 0.7 + rng() * 1.4;
+  while (t < 28.5) {
+    const dur = 0.11 + rng() * 0.06;
+    const bad = avoid && t + dur > avoid[0] && t < avoid[1];
+    if (!bad) {
+      list.push({ t, dur });
+      if (rng() < 0.22) {
+        const t2 = t + dur + 0.09 + rng() * 0.06;
+        if (!avoid || !(t2 + 0.12 > avoid[0] && t2 < avoid[1])) list.push({ t: t2, dur: 0.1 + rng() * 0.04 });
+      }
+    }
+    t += 2.1 + rng() * 2.7;
+  }
+  return list;
+}
+
+function genGazeSegs(rng, avoid, span) {
+  const segs = [{ t: 0, yaw: (rng() - 0.5) * 6, pitch: (rng() - 0.5) * 4 }];
+  let t = 1.2 + rng() * 1.6;
+  while (t < span) {
+    let st = t;
+    if (avoid && st > avoid[0] - 0.3 && st < avoid[1] + 0.3) st = avoid[1] + 0.5 + rng() * 0.5;
+    segs.push({ t: st, yaw: (rng() - 0.5) * 2 * (2.5 + rng() * 3.0), pitch: (rng() - 0.5) * 2 * (1.2 + rng() * 1.8) });
+    t = st + 1.3 + rng() * 1.8;
+  }
+  return segs;
+}
+
+function makeIdleScript() {
+  const rng = mulberry32(20261219);
+  const sc = {
+    kind: 'noise', noise: 'nothing', signal: null, side: 'L', weights: [],
+    tStart: 999, dur: 0.5, deadline: 999, eblinks: [],
+    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 },
+    blinks: [], gazeSegs: [], asym: [],
+    head: { yaw: (rng() - 0.5) * 2.2, pitch: (rng() - 0.5) * 1.6, roll: (rng() - 0.5) * 1.4 },
+    breath: [rng() * TAU, rng() * TAU, rng() * TAU],
+  };
+  sc.blinks = genBlinkList(rng, null);
+  sc.gazeSegs = genGazeSegs(rng, null, 29);
+  return sc;
+}
+
+function makeScript(seed, opts) {
+  const rng = mulberry32(seed);
+  const isNoise = rng() < opts.noiseRate;
+  const tStart = 2.0 + rng() * 1.8;
+  const sc = {
+    seed, kind: 'signal', noise: null, signal: null, side: 'L', weights: [],
+    tStart, dur: 0.5, deadline: 0, eblinks: [],
+    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 },
+    blinks: [], gazeSegs: [], asym: [],
+  };
+
+  if (!isNoise) {
+    const sig = SIGNALS[Math.floor(rng() * SIGNALS.length)];
+    const side = rng() < 0.5 ? 'L' : 'R';
+    const recipe = typeof sig.recipe === 'function' ? sig.recipe(side) : sig.recipe;
+    const jit = 0.86 + rng() * 0.28;
+    const amp = clamp(opts.intensity * (sig.gain || 1) * jit, 0.06, 0.95);
+    const weights = [];
+    for (const name of Object.keys(recipe)) {
+      const idx = IDX[name];
+      if (idx === undefined) continue;
+      const w = clamp(recipe[name] * (0.9 + rng() * 0.2), 0, 1) * amp;
+      if (w > 0.004) weights.push([idx, w]);
+    }
+    sc.signal = sig; sc.side = side; sc.weights = weights;
+    sc.dur = 0.3 + rng() * 0.5;
+  } else {
+    const r = rng();
+    const noise = r < 0.34 ? 'blink' : r < 0.58 ? 'gaze' : r < 0.78 ? 'head' : 'nothing';
+    sc.kind = 'noise'; sc.noise = noise;
+    if (noise === 'blink') {
+      const d = 0.11 + rng() * 0.03;
+      sc.eblinks = [{ t: tStart, dur: d }, { t: tStart + d + 0.11 + rng() * 0.05, dur: d }];
+      sc.dur = 0.55;
+    } else if (noise === 'gaze') {
+      sc.gazeEvt = { yaw: (rng() < 0.5 ? -1 : 1) * (9 + rng() * 5), pitch: (rng() - 0.5) * 10 };
+      sc.dur = 0.45 + rng() * 0.4;
+    } else if (noise === 'head') {
+      const roll = rng() < 0.45 ? (rng() < 0.5 ? -1 : 1) * (5 + rng() * 4) : 0;
+      sc.headEvt = { yaw: (rng() < 0.5 ? -1 : 1) * (7 + rng() * 5), pitch: (rng() - 0.5) * 4, roll };
+      sc.dur = 0.5 + rng() * 0.45;
+    } else {
+      sc.dur = 0.5;
+    }
+  }
+
+  const avoid = [sc.tStart - 0.2, sc.tStart + sc.dur + 0.25];
+  sc.deadline = sc.tStart + sc.dur + 2.1;
+  const blinkAvoid = (sc.kind === 'signal' || sc.noise === 'gaze' || sc.noise === 'head') ? avoid : [sc.tStart - 0.1, sc.tStart + 0.95];
+  sc.blinks = genBlinkList(rng, blinkAvoid);
+  sc.gazeSegs = genGazeSegs(rng, avoid, 30);
+  sc.head = { yaw: (rng() - 0.5) * 3.0, pitch: (rng() - 0.5) * 2.2, roll: (rng() - 0.5) * 2.2 };
+  sc.breath = [rng() * TAU, rng() * TAU, rng() * TAU];
+  const asymDefs = [['browOuterUp_L', 0.035], ['browOuterUp_R', 0.035], ['mouthSmile_L', 0.03], ['mouthSmile_R', 0.03], ['eyeSquint_L', 0.025], ['eyeSquint_R', 0.025]];
+  for (const [nm, mx] of asymDefs) {
+    const idx = IDX[nm];
+    if (idx !== undefined) { const v = rng() * mx; if (v > 0.004) sc.asym.push([idx, v]); }
+  }
+  return sc;
+}
+
+// ─────────────────────────────────────────────── deterministic pose evaluation
+function evaluateScript(sc, t, out) {
+  out.fill(0);
+  for (let i = 0; i < sc.asym.length; i++) out[sc.asym[i][0]] += sc.asym[i][1];
+
+  // blinks (baseline + noise blink event)
+  let bl = 0;
+  for (let i = 0; i < sc.blinks.length; i++) {
+    const b = sc.blinks[i];
+    if (t >= b.t && t <= b.t + b.dur) {
+      const u = (t - b.t) / b.dur;
+      const e = u < 0.38 ? smooth(u / 0.38) : smooth((1 - u) / 0.62);
+      if (e > bl) bl = e;
+    }
+  }
+  if (sc.kind === 'noise' && sc.noise === 'blink') {
+    for (let i = 0; i < sc.eblinks.length; i++) {
+      const b = sc.eblinks[i];
+      if (t >= b.t && t <= b.t + b.dur) {
+        const u = (t - b.t) / b.dur;
+        const e = u < 0.38 ? smooth(u / 0.38) : smooth((1 - u) / 0.62);
+        if (e > bl) bl = e;
+      }
+    }
+  }
+  bl = clamp(bl, 0, 1);
+  if (IDX.eyeBlink_L !== undefined) out[IDX.eyeBlink_L] += bl;
+  if (IDX.eyeBlink_R !== undefined) out[IDX.eyeBlink_R] += bl;
+
+  // event envelope
+  let ev = 0;
+  if (t >= sc.tStart && t <= sc.tStart + sc.dur) ev = envFn(t - sc.tStart, sc.dur);
+
+  if (sc.kind === 'signal') {
+    for (let i = 0; i < sc.weights.length; i++) out[sc.weights[i][0]] += sc.weights[i][1] * ev;
+  }
+
+  // gaze
+  let gy = 0, gp = 0;
+  const segs = sc.gazeSegs;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (t < s.t) break;
+    if (i === 0) { gy = s.yaw; gp = s.pitch; }
+    else {
+      const k = smooth((t - s.t) / 0.16);
+      gy = lerp(segs[i - 1].yaw, s.yaw, k);
+      gp = lerp(segs[i - 1].pitch, s.pitch, k);
+    }
+  }
+  if (sc.kind === 'noise' && sc.noise === 'gaze') { gy += sc.gazeEvt.yaw * ev; gp += sc.gazeEvt.pitch * ev; }
+
+  // head (degrees)
+  const hd = sc.head;
+  let hx = hd.pitch + 0.32 * Math.sin(TAU * 0.23 * t + sc.breath[0]);
+  let hy = hd.yaw + 0.28 * Math.sin(TAU * 0.071 * t + sc.breath[1]);
+  let hz = hd.roll + 0.22 * Math.sin(TAU * 0.113 * t + sc.breath[2]);
+  if (sc.kind === 'noise' && sc.noise === 'head') { hy += sc.headEvt.yaw * ev; hx += sc.headEvt.pitch * ev; hz += sc.headEvt.roll * ev; }
+
+  for (let i = 0; i < out.length; i++) { if (out[i] < 0) out[i] = 0; else if (out[i] > 1) out[i] = 1; }
+
+  POSE.gx = gy * D2R; POSE.gy = gp * D2R;
+  POSE.hx = hx * D2R; POSE.hy = hy * D2R; POSE.hz = hz * D2R;
+  return POSE;
+}
+
+// ─────────────────────────────────────────────── pose → model
+const _euler = new THREE.Euler();
+const _qYaw = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qDelta = new THREE.Quaternion();
+const AXIS_UP = new THREE.Vector3(0, 0, -1);
+const AXIS_RIGHT = new THREE.Vector3(1, 0, 0);
+
+function applyPose(w, pose) {
+  if (!modelReady) return;
+  for (let i = 0; i < N; i++) infl[i] = w[i];
+  _euler.set(pose.hx, pose.hy, pose.hz, 'YXZ');
+  rig.quaternion.setFromEuler(_euler);
+  if (eyeL && eyeR) {
+    _qYaw.setFromAxisAngle(AXIS_UP, pose.gx);
+    _qPitch.setFromAxisAngle(AXIS_RIGHT, pose.gy);
+    _qDelta.copy(_qYaw).multiply(_qPitch);
+    eyeL.quaternion.copy(baseEyeL).multiply(_qDelta);
+    eyeR.quaternion.copy(baseEyeR).multiply(_qDelta);
+  }
+}
+
+// ─────────────────────────────────────────────── three.js setup
+let sceneReady = false;
+function initThree() {
+  const canvas = $('gl');
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  } catch (err) {
+    failLoad('이 환경에서는 WebGL을 사용할 수 없습니다. iPhone은 Safari 또는 Chrome에서 열어 주세요.');
+    return false;
+  }
+  if (!renderer.getContext()) { failLoad('이 환경에서는 WebGL을 사용할 수 없습니다. iPhone은 Safari 또는 Chrome에서 열어 주세요.'); return false; }
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0e100f);
+
+  camera = new THREE.PerspectiveCamera(30, 1, 0.05, 60);
+
+  rig = new THREE.Group();
+  scene.add(rig);
+
+  const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.35);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xfff0dd, 2.6);
+  const fill = new THREE.DirectionalLight(0xb9cfe6, 0.7);
+  const rim = new THREE.DirectionalLight(0xd8e4ff, 1.8);
+  const bounce = new THREE.DirectionalLight(0xffe6d0, 0.35);
+  for (const l of [key, fill, rim, bounce]) { scene.add(l); scene.add(l.target); }
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = 0.45;
+  pmrem.dispose();
+
+  controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.rotateSpeed = 0.5;
+  controls.zoomSpeed = 0.6;
+  controls.minPolarAngle = Math.PI / 2 - 0.28;
+  controls.maxPolarAngle = Math.PI / 2 + 0.16;
+
+  const loader = new GLTFLoader();
+  const ktx2 = new KTX2Loader().detectSupport(renderer);
+  loader.setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+
+  loader.load('./assets/facecap.glb', (gltf) => {
+    const root = gltf.scene.children[0] || gltf.scene;
+    modelRoot = root;
+    rig.add(root);
+
+    const headNode = root.getObjectByName('head');
+    let headMesh = null;
+    headNode.traverse((o) => { if (o.isMesh && o.morphTargetDictionary) headMesh = o; });
+    if (!headMesh) { failLoad('3D 모델에서 블렌드셰이프를 찾지 못했습니다.'); return; }
+
+    infl = headMesh.morphTargetInfluences;
+    N = infl.length;
+    IDX = {};
+    NAME_OF = new Array(N).fill('');
+    for (const [k, v] of Object.entries(headMesh.morphTargetDictionary)) {
+      const nm = k.includes('.') ? k.split('.').pop() : k;
+      IDX[nm] = v;
+      NAME_OF[v] = nm;
+    }
+    headMesh.frustumCulled = false;
+
+    eyeL = root.getObjectByName('grp_eyeLeft');
+    eyeR = root.getObjectByName('grp_eyeRight');
+    if (eyeL) baseEyeL = eyeL.quaternion.clone();
+    if (eyeR) baseEyeR = eyeR.quaternion.clone();
+
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    box.getCenter(headCenter);
+    box.getSize(headSize);
+
+    const h = headSize.y;
+    const setL = (l, dx, dy, dz) => { l.position.set(headCenter.x + dx * h, headCenter.y + dy * h, headCenter.z + dz * h); l.target.position.copy(headCenter); l.target.updateMatrixWorld(); };
+    setL(key, -0.85, 0.65, 1.5);
+    setL(fill, 1.1, 0.1, 1.2);
+    setL(rim, 0.55, 0.8, -1.4);
+    setL(bounce, 0.0, -0.7, 1.2);
+
+    W = new Float32Array(N);
+    state.lab.values = new Float32Array(N);
+    state.idle = makeIdleScript();
+    modelReady = true;
+
+    frameCamera = () => {
+      const w = canvas.clientWidth || window.innerWidth;
+      const hh = canvas.clientHeight || window.innerHeight;
+      if (!w || !hh) return;
+      const wide = w >= 900;
+      const PW = wide ? 372 : 0;
+      const BH = wide ? 0 : Math.round(hh * 0.22);
+      const fullW = w + PW, fullH = hh + BH;
+      camera.aspect = fullW / fullH;
+      camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
+      const targetH = (wide ? 0.56 : 0.42) * hh;
+      const targetW = (wide ? 0.60 : 0.64) * w;
+      const tanHalf = Math.tan(camera.fov * D2R / 2);
+      const dH = headSize.y * fullH / (2 * tanHalf * targetH);
+      const dW = headSize.x * fullH / (2 * tanHalf * targetW);
+      const dist = Math.max(dH, dW);
+      controls.target.set(headCenter.x, headCenter.y - headSize.y * 0.02, headCenter.z);
+      camera.position.set(headCenter.x + headSize.x * 0.05, headCenter.y + headSize.y * 0.01, headCenter.z + dist);
+      camera.near = Math.max(0.05, dist * 0.05);
+      camera.far = dist * 6;
+      camera.updateProjectionMatrix();
+      controls.minDistance = dist * 0.82;
+      controls.maxDistance = dist * 1.28;
+      controls.update();
+    };
+
+    buildLab();
+    onResize();
+    newRound();
+    updateStatsLine();
+    updateQuizUI();
+    $('load').classList.add('hide');
+    sceneReady = true;
+  }, (ev) => {
+    if (ev && ev.total) $('load-text').textContent = `3D 얼굴 모델 준비 중… ${Math.round(ev.loaded / ev.total * 100)}%`;
+  }, (err) => {
+    failLoad('3D 얼굴 모델을 불러오지 못했습니다. 네트워크 확인 후 새로고침해 주세요.');
+    console.error(err && err.message ? err.message : err);
+  });
+
+  return true;
+}
+
+function failLoad(msg) {
+  const lt = $('load-text');
+  if (lt) lt.textContent = msg;
+  const sp = $('load-spin');
+  if (sp) sp.style.display = 'none';
+  const ld = $('load');
+  if (ld) ld.classList.remove('hide');
+}
+
+function onResize() {
+  if (!renderer) return;
+  const canvas = $('gl');
+  const w = canvas.clientWidth || window.innerWidth;
+  const h = canvas.clientHeight || window.innerHeight;
+  if (!w || !h) return;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h, false);
+  if (modelReady) frameCamera();
+}
+
+// ─────────────────────────────────────────────── quiz UI
+let _lastStatsClick = 0;
+
+function buildChoices() {
+  const wrap = $('q-choices');
+  for (const sig of SIGNALS) {
+    const b = document.createElement('button');
+    b.className = 'choice';
+    b.dataset.id = sig.id;
+    b.textContent = sig.name;
+    b.addEventListener('click', () => resolve(sig.id, false));
+    wrap.appendChild(b);
+  }
+}
+
+function updateQuizUI() {
+  const ph = state.phase;
+  $('q-action').hidden = ph !== 'live';
+  $('q-sheet').hidden = ph !== 'sheet';
+  $('q-result').hidden = ph !== 'reveal';
+  $('q-track').hidden = ph === 'reveal';
+  if (!modelReady) return;
+  if (ph === 'live') $('q-status').textContent = '관찰 중';
+  else if (ph === 'sheet') $('q-status').textContent = '선택 대기';
+  else if (ph === 'reveal') $('q-status').textContent = '결과';
+}
+
+function updateStatsLine() {
+  const S = state.stats;
+  if (!S.n) { $('q-stats').textContent = '첫 라운드'; return; }
+  const avg = S.rtN ? (S.rtSum / S.rtN).toFixed(2) + '초' : '—';
+  $('q-stats').textContent = `${S.ok}/${S.n} 적중 · 평균 반응 ${avg}`;
+}
+
+function newRound() {
+  const seed = (Math.random() * 0x7fffffff) >>> 0;
+  const script = makeScript(seed, { intensity: state.opts.intensity, noiseRate: state.opts.noiseRate });
+  state.round = { seed, script };
+  state.t = 0; state.tapT = null; state.last = null;
+  state.phase = 'live';
+  $('q-track-fill').style.width = '0%';
+  $('q-track-mark').hidden = true;
+  updateQuizUI();
+}
+
+function setTrackLive(frac) {
+  $('q-track-fill').style.width = (clamp(frac, 0, 1) * 100).toFixed(2) + '%';
+}
+
+function onCatch() {
+  if (state.phase !== 'live') return;
+  state.tapT = state.t;
+  state.phase = 'sheet';
+  updateQuizUI();
+}
+
+function onBack() {
+  if (state.phase !== 'sheet') return;
+  state.tapT = null;
+  state.phase = 'live';
+  updateQuizUI();
+}
+
+function onNone() {
+  if (state.phase === 'live') { state.tapT = state.t; resolve('none', false); }
+  else if (state.phase === 'sheet') resolve('none', false);
+}
+
+function resolve(answerId, timedOut) {
+  if (state.phase !== 'live' && state.phase !== 'sheet') return;
+  const sc = state.round.script;
+  const rt = state.tapT != null ? state.tapT - sc.tStart : null;
+  let verdict;
+  if (timedOut) {
+    verdict = sc.kind === 'signal' ? 'miss' : 'pass';
+    answerId = null;
+  } else {
+    const correct = sc.kind === 'signal' ? answerId === sc.signal.id : answerId === 'none';
+    verdict = correct ? 'hit' : 'wrong';
+  }
+  const S = state.stats;
+  S.n++;
+  if (verdict === 'hit' || verdict === 'pass') S.ok++;
+  else if (verdict === 'wrong') S.wrong++;
+  else S.miss++;
+  if (verdict === 'hit' && rt != null && rt >= 0 && rt <= 4) { S.rtSum += rt; S.rtN++; }
+  saveStats();
+  state.last = { verdict, answerId, rt, timedOut };
+  buildResult();
+  updateStatsLine();
+  startReplay(0.25);
+}
+
+function buildResult() {
+  const sc = state.round.script;
+  const last = state.last;
+  const vEl = $('r-verdict');
+  const vText = { hit: '적중', pass: '통과 · 변화 없음', wrong: '오답', miss: '놓침' }[last.verdict];
+  vEl.textContent = vText;
+  vEl.className = 'verdict ' + ((last.verdict === 'hit' || last.verdict === 'pass') ? 'good' : 'bad');
+
+  let rtText = '';
+  if (last.timedOut) rtText = '시간 초과';
+  else if (last.rt != null) rtText = last.rt >= 0 ? `반응 ${last.rt.toFixed(2)}초` : '이탈 전에 누름';
+  $('r-rt').textContent = rtText;
+
+  if (sc.kind === 'signal') {
+    $('r-name').textContent = sc.signal.name;
+    $('r-emo').textContent = sc.signal.emo;
+    $('r-hint').textContent = sc.signal.hint;
+    const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
+    $('r-values').textContent = parts.join('  ·  ');
+  } else {
+    $('r-name').textContent = '변화 없음';
+    $('r-emo').textContent = '노이즈 · ' + NOISE_KO[sc.noise || 'nothing'];
+    $('r-hint').textContent = '베이스라인 범위의 움직임(노이즈)입니다. 미세표정 이탈로 보면 안 됩니다.';
+    $('r-values').textContent = sc.noise === 'blink' ? 'eyeBlink_L/R 1.00  ·  노이즈(깜빡임)' : '적용된 표정 블렌드셰이프 없음';
+  }
+
+  const mine = $('r-mine');
+  if (last.answerId == null) mine.textContent = last.timedOut ? '응답 없음' : '';
+  else if (last.answerId === 'none') mine.textContent = '내 선택: 변화 없음';
+  else { const s = SIGNAL_BY_ID[last.answerId]; mine.textContent = '내 선택: ' + (s ? s.name : last.answerId); }
+  mine.hidden = !mine.textContent || last.verdict === 'hit' || last.verdict === 'pass';
+}
+
+function setReplayTrack() {
+  const sc = state.round.script, rp = state.replay;
+  const span = Math.max(0.001, rp.t1 - rp.t0);
+  $('r-track-fill').style.width = (clamp((rp.t - rp.t0) / span, 0, 1) * 100).toFixed(2) + '%';
+  const mark = $('r-track-mark');
+  if (sc.kind !== 'nothing' && sc.noise !== 'nothing') {
+    mark.hidden = false;
+    mark.style.left = (clamp((sc.tStart - rp.t0) / span, 0, 1) * 100).toFixed(2) + '%';
+    mark.style.width = (clamp(sc.dur / span, 0.02, 1) * 100).toFixed(2) + '%';
+  } else {
+    mark.hidden = true;
+  }
+}
+
+function startReplay(rate) {
+  const sc = state.round.script;
+  const t0 = Math.max(0, sc.tStart - 0.55);
+  const t1 = sc.tStart + sc.dur + 0.55;
+  state.replay = { t: t0, t0, t1, rate, playing: true };
+  state.phase = 'reveal';
+  $('r-replay-label').textContent = rate === 0.25 ? '0.25× 슬로우 리플레이' : (rate === 0.5 ? '0.5× 리플레이' : '1× 리플레이');
+  updateQuizUI();
+  setReplayTrack();
+}
+
+function setReplayPeak() {
+  if (state.phase !== 'reveal' || !state.round) return;
+  const sc = state.round.script;
+  state.replay.t = sc.tStart + sc.dur * 0.5;
+  state.replay.playing = false;
+  $('r-replay-label').textContent = '피크 순간 고정';
+  setReplayTrack();
+}
+
+function tickQuiz(dt) {
+  const st = state;
+  if (!st.round) return;
+  const sc = st.round.script;
+  if (st.phase === 'live') {
+    st.t += dt;
+    if (st.t >= sc.deadline) { resolve(null, true); return; }
+    const pose = evaluateScript(sc, st.t, W);
+    applyPose(W, pose);
+    setTrackLive(st.t / sc.deadline);
+  } else if (st.phase === 'sheet') {
+    const pose = evaluateScript(sc, st.t, W);
+    applyPose(W, pose);
+  } else if (st.phase === 'reveal') {
+    const rp = st.replay;
+    if (rp.playing) {
+      rp.t += dt * rp.rate;
+      if (rp.t >= rp.t1) { rp.t = rp.t1; rp.playing = false; }
+      setReplayTrack();
+    }
+    const pose = evaluateScript(sc, rp.t, W);
+    applyPose(W, pose);
+  }
+}
+
+// ─────────────────────────────────────────────── lab UI
+const labCells = {};
+let extraEls = [];
+
+function buildLab() {
+  const pres = $('lab-presets');
+  pres.innerHTML = '';
+  for (const p of LAB_PRESETS) {
+    const b = document.createElement('button');
+    b.className = 'preset';
+    b.textContent = p.name;
+    b.addEventListener('click', () => applyPreset(p));
+    pres.appendChild(b);
+  }
+  const wrap = $('lab-groups');
+  wrap.innerHTML = '';
+  extraEls = [];
+  for (const g of LAB_GROUPS) {
+    const h = document.createElement('div');
+    h.className = 'grp'; h.textContent = g.title;
+    const grid = document.createElement('div');
+    grid.className = 'sliders';
+    for (const name of g.names) {
+      const idx = IDX[name];
+      if (idx === undefined) continue;
+      const cell = document.createElement('label');
+      cell.className = 'sl';
+      const top = document.createElement('span');
+      top.className = 'top';
+      const nm = document.createElement('span'); nm.textContent = name;
+      const val = document.createElement('b'); val.textContent = '0.00';
+      top.append(nm, val);
+      const inp = document.createElement('input');
+      inp.type = 'range'; inp.min = '0'; inp.max = '1'; inp.step = '0.01'; inp.value = '0';
+      inp.addEventListener('input', () => {
+        state.lab.values[idx] = parseFloat(inp.value);
+        refreshLabCell(idx);
+        updateLabActive();
+      });
+      cell.append(top, inp);
+      grid.appendChild(cell);
+      labCells[idx] = { inp, val };
+    }
+    wrap.append(h, grid);
+    if (g.extra) extraEls.push(h, grid);
+  }
+  setShowAll(false);
+}
+
+function refreshLabCell(idx) {
+  const c = labCells[idx];
+  if (!c) return;
+  c.val.textContent = f2(state.lab.values[idx] * state.lab.intensity);
+}
+
+function syncLabInputs() {
+  for (let i = 0; i < N; i++) {
+    const c = labCells[i];
+    if (!c) continue;
+    c.inp.value = String(state.lab.values[i]);
+    c.val.textContent = f2(state.lab.values[i] * state.lab.intensity);
+  }
+  updateLabActive();
+}
+
+function updateLabActive() {
+  let cnt = 0;
+  for (let i = 0; i < N; i++) if (state.lab.values[i] * state.lab.intensity > 0.005) cnt++;
+  $('lab-val').textContent = `활성 ${cnt}개`;
+}
+
+function applyPreset(p) {
+  state.lab.values.fill(0);
+  for (const [nm, v] of Object.entries(p.vals)) {
+    const i = IDX[nm];
+    if (i !== undefined) state.lab.values[i] = v;
+  }
+  state.lab.intensity = 1.0;
+  $('lab-int').value = '1';
+  $('lab-int-out').textContent = '1.00';
+  syncLabInputs();
+}
+
+function setShowAll(on) {
+  state.lab.showAll = on;
+  for (const el of extraEls) el.hidden = !on;
+  $('btn-lab-all').textContent = on ? '핵심만 보기' : '전체 52개 보기';
+}
+
+function tickLab() {
+  const pose = evaluateScript(state.idle, state.clockTime % 28.9, W);
+  const mul = state.lab.intensity;
+  for (let i = 0; i < N; i++) {
+    const v = state.lab.values[i] * mul;
+    if (v > 0) W[i] = clamp(W[i] + v, 0, 1);
+  }
+  applyPose(W, pose);
+}
+
+// ─────────────────────────────────────────────── mode switching & events
+function setMode(m) {
+  state.mode = m;
+  $('tab-quiz').classList.toggle('on', m === 'quiz');
+  $('tab-lab').classList.toggle('on', m === 'lab');
+  $('tab-quiz').setAttribute('aria-selected', m === 'quiz' ? 'true' : 'false');
+  $('tab-lab').setAttribute('aria-selected', m === 'lab' ? 'true' : 'false');
+  $('panel-quiz').hidden = m !== 'quiz';
+  $('panel-lab').hidden = m !== 'lab';
+  if (m === 'lab') { state.clockTime = 0; updateLabActive(); }
+  else updateQuizUI();
+}
+
+function wireEvents() {
+  $('tab-quiz').addEventListener('click', () => setMode('quiz'));
+  $('tab-lab').addEventListener('click', () => setMode('lab'));
+
+  $('btn-catch').addEventListener('click', onCatch);
+  $('btn-none').addEventListener('click', onNone);
+  $('btn-back').addEventListener('click', onBack);
+  $('btn-sheet-none').addEventListener('click', () => resolve('none', false));
+  $('btn-next').addEventListener('click', newRound);
+  $('btn-slow').addEventListener('click', () => startReplay(0.25));
+  $('btn-real').addEventListener('click', () => startReplay(1));
+  $('btn-peak').addEventListener('click', setReplayPeak);
+
+  $('opt-int').addEventListener('input', (e) => {
+    state.opts.intensity = parseFloat(e.target.value);
+    $('opt-int-out').textContent = f2(state.opts.intensity);
+  });
+  for (const b of $('opt-noise').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      state.opts.noiseRate = parseFloat(b.dataset.noise);
+      for (const o of $('opt-noise').querySelectorAll('button')) o.classList.toggle('on', o === b);
+    });
+  }
+
+  $('lab-int').addEventListener('input', (e) => {
+    state.lab.intensity = parseFloat(e.target.value);
+    $('lab-int-out').textContent = f2(state.lab.intensity);
+    syncLabInputs();
+  });
+  $('btn-lab-reset').addEventListener('click', () => {
+    state.lab.values.fill(0);
+    state.lab.intensity = 1.0;
+    $('lab-int').value = '1';
+    $('lab-int-out').textContent = '1.00';
+    syncLabInputs();
+  });
+  $('btn-lab-all').addEventListener('click', () => setShowAll(!state.lab.showAll));
+
+  for (const b of document.querySelectorAll('.info-open')) b.addEventListener('click', () => { $('info').hidden = false; });
+  $('btn-info-close').addEventListener('click', () => { $('info').hidden = true; });
+  $('info').addEventListener('click', (e) => { if (e.target === $('info')) $('info').hidden = true; });
+  $('btn-reset-stats').addEventListener('click', () => {
+    state.stats = { n: 0, ok: 0, wrong: 0, miss: 0, rtSum: 0, rtN: 0 };
+    saveStats();
+    updateStatsLine();
+  });
+
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', () => setTimeout(onResize, 150));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (state.mode !== 'quiz') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (state.phase === 'live') onCatch();
+      else if (state.phase === 'reveal' && !state.replay.playing) startReplay(state.replay.rate);
+    } else if (e.key === 'n' || e.key === 'N') {
+      if (state.phase === 'live') onNone();
+    } else if (e.key === 'Enter') {
+      if (state.phase === 'reveal') newRound();
+      else if (state.phase === 'sheet') onBack();
+    }
+  });
+}
+
+// ─────────────────────────────────────────────── main loop
+let lastTs = performance.now();
+function loop() {
+  const now = performance.now();
+  let dt = (now - lastTs) / 1000;
+  lastTs = now;
+  if (dt > 0.06) dt = 0.06;
+  if (dt < 0) dt = 0;
+  state.clockTime += dt;
+
+  if (modelReady && sceneReady) {
+    if (state.mode === 'quiz') tickQuiz(dt);
+    else tickLab();
+    controls.update();
+  }
+  if (renderer && scene && camera) renderer.render(scene, camera);
+}
+
+function boot() {
+  loadStats();
+  buildChoices();
+  $('opt-int-out').textContent = f2(state.opts.intensity);
+  if (!initThree()) return;
+  wireEvents();
+  renderer.setAnimationLoop(loop);
+  window.__mn3d = {
+    state, IDX, SIGNALS,
+    get N() { return N; },
+    get names() { return NAME_OF.slice(); },
+    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null }; },
+  };
+}
+
+boot();
