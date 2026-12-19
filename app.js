@@ -354,9 +354,9 @@ function makeCatalogScript(ad) {
   const seed = ((parseInt(ad.num, 10) * 2654435761) >>> 0);
   const rng = mulberry32(seed);
   const rc = ad.getRecipe('L');
-  const INT = 0.55;
+  const INT = 0.92;
   const amp = clamp(INT, 0.05, 0.95);
-  const hmul = clamp(INT * 1.5, 0.05, 1.1);
+  const hmul = clamp(INT * 1.15, 0.05, 1.0);
   const weights = [];
   for (const name of Object.keys(rc.bs)) {
     const idx = IDX[name];
