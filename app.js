@@ -438,11 +438,13 @@ function initThree() {
       const fullW = w + PW, fullH = hh + BH;
       camera.aspect = fullW / fullH;
       camera.setViewOffset(fullW, fullH, PW, BH, w, hh);
-      const targetH = (wide ? 0.64 : 0.46) * hh;
-      const targetW = (wide ? 0.62 : 0.64) * w;
+      const targetH = (wide ? 0.56 : 0.42) * hh;
+      const targetW = (wide ? 0.52 : 0.64) * w;
       const tanHalf = Math.tan(camera.fov * D2R / 2);
-      const dH = headSize.y * fullH / (2 * tanHalf * targetH);
-      const dW = headSize.x * fullH / (2 * tanHalf * targetW);
+      // bounding box of the scan includes empty margin; these factors calibrate to the visible face
+      const effH = headSize.y * 0.60, effW = headSize.x * 0.76;
+      const dH = effH * fullH / (2 * tanHalf * targetH);
+      const dW = effW * fullH / (2 * tanHalf * targetW);
       const dist = Math.max(dH, dW);
       controls.target.set(headCenter.x, headCenter.y - headSize.y * 0.02, headCenter.z);
       camera.position.set(headCenter.x + headSize.x * 0.05, headCenter.y + headSize.y * 0.01, headCenter.z + dist);
