@@ -1013,7 +1013,7 @@ function handContactPoint(side, hs, out) {
   let keys;
   if (hs.pinch >= 0.5) keys = GUIDE_BONE.pinch[side];
   else if (hs.pt) keys = GUIDE_BONE.pt[side];
-  else if (hs.curl <= 0.5) keys = GUIDE_BONE.palm[side];
+  else if (hs.curl <= 0.25) keys = GUIDE_BONE.palm[side];
   else keys = GUIDE_BONE.mid[side];
   out.set(0, 0, 0); let n = 0;
   for (const k of keys) { const b = BONES[k]; if (!b) continue; b.getWorldPosition(_gpA); out.add(_gpA); n++; }
@@ -1135,11 +1135,14 @@ function handShapeKo(h) {
   if (h.curl >= 0.62) return '손끝 모아';
   return '손끝 접촉';
 }
-function axisWord(ax) {
+function axisWord(ax, anchor) {
   const A = Math.abs, x = ax[0], y = ax[1], z = ax[2];
   if (A(y) >= A(x) && A(y) >= A(z)) return y > 0 ? '위로' : '아래로';
   if (A(z) >= A(x)) return z > 0 ? '몸쪽으로' : '바깥쪽으로';
-  return '옆으로';
+  const side = anchor ? anchor.slice(-1) : '';
+  if (side === 'L') return x > 0 ? '바깥쪽으로' : '안쪽으로';
+  if (side === 'R') return x < 0 ? '바깥쪽으로' : '안쪽으로';
+  return x > 0 ? '오른쪽으로' : '왼쪽으로';
 }
 function guideText(rc) {
   if (!rc) return '';
@@ -1151,7 +1154,7 @@ function guideText(rc) {
     if (oscs.length) {
       let big = oscs[0], bigV = 0;
       for (const o of oscs) { const v = Math.hypot(o.ax[0], o.ax[1], o.ax[2]) * Math.abs(o.amp); if (v > bigV) { bigV = v; big = o; } }
-      motion = (oscs.some((o) => o.w === 'cos') ? '작은 원형 문지름' : (big.w === 'abs' ? '두드림' : '왕복')) + ' · ' + (oscs.some((o) => o.w === 'cos') ? '' : axisWord(big.ax) + ' ') + '×' + big.n ;
+      motion = (oscs.some((o) => o.w === 'cos') ? '작은 원형 문지름' : (big.w === 'abs' ? '두드림' : '왕복')) + ' · ' + (oscs.some((o) => o.w === 'cos') ? '' : axisWord(big.ax, h.a) + ' ') + '×' + big.n;
     }
     out.push((side === 'L' ? '왼손' : '오른손') + ' ' + handShapeKo(h) + ' · ' + (ANCHOR_KO[h.a] || h.a) + ' · ' + motion);
   }
