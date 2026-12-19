@@ -777,7 +777,7 @@ function evaluateBody(sc, t) {
       else { out.handR = entry; out.curlR = lerp(STANCE_CURL, hs.curl, blend); }
     }
     for (const o of (sc.o || [])) {
-      const s = o.w === 'abs' ? Math.abs(Math.sin(Math.PI * o.n * u)) : Math.sin(TAU * o.n * u);
+      const s = o.w === 'abs' ? Math.abs(Math.sin(Math.PI * o.n * u)) : (o.w === 'cos' ? Math.cos(TAU * o.n * u) : Math.sin(TAU * o.n * u));
       const isHand = (o.k === 'hL' || o.k === 'hR');
       const isHips = o.k === 'hips';
       const val = o.amp * s * ev * (isHand || isHips ? kh : k);
@@ -1064,8 +1064,8 @@ function updateGuide(sc, t) {
     }
     const oscs = (rc.o || []).filter((o) => o.k === 'h' + side);
     if (!oscs.length) continue;
-    const axes = oscs.map((o) => ({ axw: new THREE.Vector3(o.ax[0], o.ax[1], o.ax[2]).applyQuaternion(bq), amp: o.amp, n: o.n, abs: o.w === 'abs' }));
-    const sVal = (o, uu) => (o.abs ? Math.abs(Math.sin(Math.PI * o.n * uu)) : Math.sin(TAU * o.n * uu));
+    const axes = oscs.map((o) => ({ axw: new THREE.Vector3(o.ax[0], o.ax[1], o.ax[2]).applyQuaternion(bq), amp: o.amp, n: o.n, abs: o.w === 'abs', cos: o.w === 'cos' }));
+    const sVal = (o, uu) => (o.abs ? Math.abs(Math.sin(Math.PI * o.n * uu)) : (o.cos ? Math.cos(TAU * o.n * uu) : Math.sin(TAU * o.n * uu)));
     // 궤적: p(uu) = 현재 손끝 + kh·Σ axw·amp·(s(uu) − s(u))
     const ptAt = (uu, out) => {
       out.copy(cp);
@@ -1151,7 +1151,7 @@ function guideText(rc) {
     if (oscs.length) {
       let big = oscs[0], bigV = 0;
       for (const o of oscs) { const v = Math.hypot(o.ax[0], o.ax[1], o.ax[2]) * Math.abs(o.amp); if (v > bigV) { bigV = v; big = o; } }
-      motion = (big.w === 'abs' ? '두드림' : '왕복') + ' · ' + axisWord(big.ax) + ' ×' + big.n;
+      motion = (oscs.some((o) => o.w === 'cos') ? '작은 원형 문지름' : (big.w === 'abs' ? '두드림' : '왕복')) + ' · ' + (oscs.some((o) => o.w === 'cos') ? '' : axisWord(big.ax) + ' ') + '×' + big.n ;
     }
     out.push((side === 'L' ? '왼손' : '오른손') + ' ' + handShapeKo(h) + ' · ' + (ANCHOR_KO[h.a] || h.a) + ' · ' + motion);
   }
@@ -1424,7 +1424,7 @@ function viewportSetup() {
 const BODY_CAMS = {
   full: { y0: -0.05, y1: 1.90, xw: 1.05 },
   upper: { y0: 0.86, y1: 1.93, xw: 1.04 },
-  neck: { y0: 1.37, y1: 1.77, xw: 0.56, az: -14, el: 3 },
+  neck: { y0: 1.37, y1: 1.74, xw: 0.54, az: -14, el: 3 },
   hands_close: { y0: 1.20, y1: 1.68, xw: 0.60, az: 8, el: 2 },
   hands: { y0: 0.92, y1: 1.74, xw: 0.9 },
   head_touch: { y0: 1.34, y1: 1.90, xw: 0.66 },

@@ -832,7 +832,7 @@ BONES = {
     "LeftHand", "RightHand", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg",
     "LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase",
 }
-CAMS = {"upper", "hands", "head_touch", "full", "lower", "feet"}
+CAMS = {"upper", "neck", "hands_close", "hands", "head_touch", "full", "lower", "feet"}
 
 def _swap_lr(n):
     if n.endswith("L"):
@@ -861,7 +861,7 @@ def validate_body_recipe(num, r):
     for o in r.get("o", []):
         k = o["k"]
         assert k in BONES or k in ("hips", "hL", "hR"), (num, k)
-        assert o["n"] >= 1 and o["amp"] != 0 and o["w"] in ("sin", "abs"), (num, o)
+        assert o["n"] >= 1 and o["amp"] != 0 and o["w"] in ("sin", "abs", "cos"), (num, o)
     if "hips" in r:
         assert max(abs(v) for v in r["hips"]) <= 0.5, num
 

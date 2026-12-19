@@ -1058,6 +1058,141 @@ B("407", "body_direct", b={"Spine2": [4, 0, 2], "Head": [4, 3, 0], "LeftLeg": [1
   dur=2.3, atk=0.2, dec=0.3, cam="feet")
 
 
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# v2.0 구별력 업그레이드 — 목(206~215)·뺨/턱·귀·가슴 앞 손(318 등) 자세 재작성 + 새 카메라 프리셋
+#   기준 좌표: 스탠스 자세에서 실측한 표면 월드 좌표(미터). 손목 W = 접촉점 C − dir·r.
+#   · 잡아당기기(pinch)   : 엄지-검지 집기 + 바깥쪽 당김 궤적
+#   · 만지기/쓸기(rub)    : 편 손바닥/손끝 + 수직·수평 왕복 궤적
+#   · 누르기/받치기(press): 정지 접촉 + 누르는 방향 미세 유지
+#   · 두드리기(tap)       : abs() 수직 탭 궤적
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+import math as _math
+
+_ST = {  # 스탠스 기준 anchor 월드 좌표 (디버그 실측값)
+    "neckSideR": (-0.0526, 1.504, 0.0217), "neckSideL": (0.0554, 1.5045, 0.0217),
+    "neckFront": (0.0014, 1.4954, 0.0651), "throat": (0.0015, 1.4703, 0.0648),
+    "sternum": (0.0019, 1.401, 0.098), "collarL": (0.0567, 1.4287, 0.0535), "collarR": (-0.0533, 1.4282, 0.0535),
+    "cheekL": (0.0561, 1.6205, 0.1138), "cheekR": (-0.0559, 1.619, 0.1132),
+    "underChin": (0.0014, 1.5317, 0.0817), "jawL": (0.051, 1.5684, 0.0823), "jawR": (-0.049, 1.5671, 0.0818),
+    "chin": (0.0011, 1.5459, 0.1087), "earL": (0.0973, 1.6405, 0.0311), "earR": (-0.0967, 1.638, 0.0301),
+    "mouth": (0.0004, 1.5908, 0.1277), "lipL": (0.0204, 1.591, 0.1278), "nose": (-0.0003, 1.6352, 0.1536),
+    "templeL": (0.0674, 1.6872, 0.0772), "templeR": (-0.0686, 1.6854, 0.0765), "forehead": (-0.0011, 1.7086, 0.1184),
+    "chest": (0.0023, 1.3048, 0.1189), "chestL": (0.0774, 1.2959, 0.1043), "chestR": (-0.0726, 1.2952, 0.1044),
+    "headTop": (-0.0017, 1.7803, 0.0499),
+}
+
+
+def _toward(anchor, C, d, r, **kw):
+    """접촉점 C(월드)에 손끝이 닿도록 손목 W = C − dir·r 를 anchor 기준 off 로 환산해 H() 생성."""
+    n = _math.sqrt(sum(x * x for x in d))
+    du = [x / n for x in d]
+    W = [C[i] - du[i] * r for i in range(3)]
+    a = _ST[anchor]
+    off = [W[i] - a[i] for i in range(3)]
+    return H(anchor, off=tuple(off), dir=tuple(du), **kw)
+
+
+V2_RECIPES = {
+    # ── 목 206~215 ──
+    # 206 목 만지기: 편 손바닥(손끝)을 목 옆에 대고 위아래로 가볍게 2회 쓸기
+    "206": R(b={"Head": [3, 5, -3], "Neck": [4, 3, -2], "RightShoulder": [0, 0, -4]},
+             hR=_toward("neckSideR", (-0.040, 1.505, 0.022), (0.12, 0.92, -0.37), 0.130, curl=0.40, pole=(-0.75, -1.0, -0.15)),
+             o=[O("hR", [0.0, 0.032, 0.0], 1, 2)], dur=1.9, atk=0.28, dec=0.32, cam="neck"),
+    # 211 목 문지르기: 손바닥 전체로 목 옆을 크게 위아래로 3회 문지름
+    "211": R(b={"Head": [4, -6, 4], "Neck": [3, -3, 2]},
+             hL=_toward("neckSideL", (0.040, 1.510, 0.020), (-0.15, 0.95, -0.25), 0.140, curl=0.25, pole=(0.75, -1.0, -0.15)),
+             o=[O("hL", [0.012, 0.045, 0.010], 1, 3), O("Head", [0, 0, 1], 3, 3)],
+             dur=2.1, atk=0.26, dec=0.32, cam="neck"),
+    # 212 미주신경 문지르기: 검지 끝으로 목 옆(경동맥 부위)을 작은 원형으로 3회
+    "212": R(b={"Head": [2, 8, -4], "Neck": [1, 4, -2], "Spine2": [0, 3, 0]},
+             hL=_toward("neckSideL", (0.040, 1.545, 0.005), (-0.62, 0.45, -0.64), 0.145, curl=0.55, pt=True, pole=(0.85, -1.0, 0.15)),
+             o=[O("hL", [0.0, 0.011, 0.0], 1, 3, "sin"), O("hL", [0.0, 0.0, 0.011], 1, 3, "cos")],
+             dur=2.4, atk=0.30, dec=0.32, cam="neck"),
+    # 213 피부 잡아당기기: 엄지-검지로 턱 밑 목살을 집어 바깥쪽으로 2회 당김
+    "213": R(b={"Head": [-4, -2, 4], "Neck": [-3, -1, 2], "Spine2": [-2, 0, 0]},
+             hR=_toward("neckSideR", (-0.038, 1.515, 0.022), (0.30, 0.88, -0.36), 0.100, curl=0.50, pinch=0.85, pole=(-0.70, -1.0, 0.10)),
+             o=[O("hR", [-0.045, -0.008, 0.020], 1, 2), O("Head", [1, 0, 0], 2, 2)],
+             dur=1.8, atk=0.28, dec=0.32, cam="neck"),
+    # 209 목걸이 만지기: 손끝으로 목 앞을 쓸어 내렸다 올리기 2회
+    "209": R(b={"Head": [4, -3, 1], "Neck": [2, -2, 0]},
+             hL=_toward("neckFront", (0.004, 1.487, 0.042), (0.06, 0.42, -0.905), 0.115, curl=0.60, pole=(0.8, -1.0, 0.2)),
+             o=[O("hL", [0.0, -0.045, 0.012], 1, 2)], dur=2.0, atk=0.30, dec=0.32, cam="neck"),
+    # 207 흉골상절흔 가리기: 편 손을 앞에 대고 목 아래 오목을 가린 채 누름 2회
+    "207": R(b={"Head": [6, 0, 0], "Neck": [3, 0, 0], "Spine2": [1, 0, 0]},
+             hR=_toward("sternum", (-0.005, 1.440, 0.085), (0.05, 0.55, -0.83), 0.130, curl=0.30, pole=(-0.8, -1.0, 0.15)),
+             o=[O("hR", [0.0, 0.0, -0.012], 1, 2)], dur=1.8, atk=0.28, dec=0.32, cam="neck"),
+    # 208 넥타이 매듭 만지기: 엄지-검지로 깃 앞(매듭 자리)을 3회 만지작
+    "208": R(b={"Head": [5, 0, 2], "Neck": [3, 0, 1]},
+             hR=_toward("collarR", (-0.020, 1.435, 0.088), (0.10, 0.45, -0.89), 0.100, curl=0.60, pinch=0.75, pole=(-0.8, -1.0, 0.15)),
+             o=[O("hR", [0.012, 0.010, 0.0], 1, 3, "abs")], dur=1.9, atk=0.26, dec=0.3, cam="neck"),
+    # 210 셔츠 깃 만지기: 양손으로 깃 양쪽을 집어 2회 당기기
+    "210": R(b={"Head": [2, 0, 0], "Neck": [1, 0, 0], "LeftShoulder": [0, 0, 3], "RightShoulder": [0, 0, -3]},
+             hL=_toward("collarL", (0.050, 1.435, 0.083), (-0.05, 0.50, -0.86), 0.105, curl=0.70, pinch=0.55, pole=(0.8, -1.0, 0.15)),
+             hR=_toward("collarR", (-0.050, 1.435, 0.083), (0.05, 0.50, -0.86), 0.105, curl=0.70, pinch=0.55, pole=(-0.8, -1.0, 0.15)),
+             o=[O("hL", [0.0, 0.015, 0.012], 1, 2, "abs"), O("hR", [0.0, 0.015, 0.012], 1, 2, "abs")],
+             dur=2.0, atk=0.28, dec=0.3, cam="neck"),
+    # 214 목 통풍시키기: 양손으로 깃을 잡고 바깥·앞으로 2회 열며 고개 젖힘
+    "214": R(b={"Head": [-10, 0, 0], "Neck": [-4, 0, 0], "Spine2": [-3, 0, 0], "LeftShoulder": [0, 0, 4], "RightShoulder": [0, 0, -4]},
+             hL=_toward("collarL", (0.060, 1.440, 0.082), (-0.12, 0.45, -0.88), 0.100, curl=0.80, pinch=0.80, pole=(0.8, -1.0, 0.15)),
+             hR=_toward("collarR", (-0.060, 1.440, 0.082), (0.12, 0.45, -0.88), 0.100, curl=0.80, pinch=0.80, pole=(-0.8, -1.0, 0.15)),
+             o=[O("hL", [0.018, 0.0, 0.022], 1, 2), O("hR", [-0.018, 0.0, 0.022], 1, 2)],
+             dur=2.0, atk=0.28, dec=0.32, cam="neck"),
+    # 215 목 앞에서 주먹 잡기: 양 주먹을 목 앞에 모아 대고 2회 살짝 누름
+    "215": R(b={"Head": [2, 0, 0], "Neck": [1, 0, 0], "Spine2": [2, 0, 0], "LeftShoulder": [0, 0, 4], "RightShoulder": [0, 0, -4]},
+             hL=_toward("throat", (0.018, 1.468, 0.100), (0.05, 0.55, -0.83), 0.085, curl=0.95, pole=(0.75, -1.0, 0.15)),
+             hR=_toward("throat", (-0.018, 1.468, 0.100), (-0.05, 0.55, -0.83), 0.085, curl=0.95, pole=(-0.75, -1.0, 0.15)),
+             o=[O("Head", [1, 0, 0], 1.5, 2), O("hL", [0.0, 0.008, 0.0], 1, 2)],
+             dur=2.0, atk=0.3, dec=0.32, cam="neck"),
+
+    # ── 318 나마스테: 합장한 두 손바닥을 가슴 앞에 모아 2회 목례 ──
+    "318": R(b={"Head": [8, 0, 0], "Neck": [3, 0, 0], "Spine2": [4, 0, 0]},
+             hL=H("chest", off=(0.033, 0.030, 0.045), dir=(-0.22, 0.96, 0.06), curl=0.12, pole=(0.9, -0.6, 0.25), tw=-55),
+             hR=H("chest", off=(-0.037, 0.030, 0.045), dir=(0.22, 0.96, 0.06), curl=0.12, pole=(-0.9, -0.6, 0.25), tw=55),
+             o=[O("hL", [0.0, 0.012, 0.0], 1, 2), O("hR", [0.0, 0.012, 0.0], 1, 2)],
+             dur=2.2, atk=0.3, dec=0.32, cam="hands_close"),
+}
+
+
+def _apply_v2():
+    for num, r in V2_RECIPES.items():
+        if num in UPGRADES:
+            UPGRADES[num]["recipe"] = r
+        else:
+            BODY_SPEC[num]["recipe"] = r
+    # 새 카메라 프리셋 배정 — 목·턱·뺨·귀 접촉은 목 클로즈업, 가슴 앞 손은 손 클로즈업
+    NECKISH = {"throat", "sternum", "neckFront", "neckSideL", "neckSideR", "collarL", "collarR",
+               "underChin", "chin", "jawL", "jawR", "cheekL", "cheekR", "earL", "earR"}
+    CHESTISH = {"sternum", "collarL", "collarR", "chest", "chestL", "chestR"}
+    def _all_reps():
+        for num, up in UPGRADES.items():
+            yield num, up["recipe"]
+        for num, sp in BODY_SPEC.items():
+            if sp["recipe"] is not None:
+                yield num, sp["recipe"]
+    FACE_NECK = {"cheekL", "cheekR", "jawL", "jawR", "underChin", "chin", "earL", "earR"}
+    for num, r in _all_reps():
+        anchors = [r[k]["a"] for k in ("hL", "hR") if k in r]
+        cam0 = r.get("cam")
+        if cam0 == "head_touch" and any(a in FACE_NECK for a in anchors):
+            r["cam"] = "neck"
+            continue
+        if cam0 != "upper":
+            continue
+        if not anchors:
+            # 손 없는 목 동작(221·222 등)
+            if 206 <= int(num) <= 222:
+                r["cam"] = "neck"
+            continue
+        if 206 <= int(num) <= 222:
+            r["cam"] = "neck"
+        elif any(a in NECKISH for a in anchors):
+            r["cam"] = "neck"
+        elif any(a in CHESTISH for a in anchors):
+            r["cam"] = "hands_close"
+
+_apply_v2()
+
+
 def check_all():
     missing = [f"{n:03d}" for n in range(206, 408) if f"{n:03d}" not in BODY_SPEC]
     assert not missing, missing
