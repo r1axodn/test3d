@@ -1099,12 +1099,12 @@ function updateGuide(sc, t) {
         pos.needsUpdate = true; ln.geometry.setDrawRange(0, 3);
         ln.material.opacity = 0.4 + 0.5 * ev;
       };
-      addArrow(peak, dir, 1.4 * 0.014 / Math.max(0.01, best) + 0.006);
+      addArrow(peak, dir, clamp(best * 0.42, 0.011, 0.026));
       if (!axes.some((o) => o.abs)) {
         // sin 왕복: 반대쪽 극점에도 화살촉
         let bestNeg = -1, negU = 0;
         for (let j = 0; j <= 32; j++) { ptAt(j / 32, tmp); const sg = tmp.clone().sub(cp).dot(dir); if (-sg > bestNeg) { bestNeg = -sg; negU = j / 32; } }
-        if (bestNeg > 0.004) { const tip2 = ptAt(negU, new THREE.Vector3()); addArrow(tip2, dir.clone().negate(), 1.4 * 0.014 / Math.max(0.01, bestNeg) + 0.006); }
+        if (bestNeg > 0.004) { const tip2 = ptAt(negU, new THREE.Vector3()); addArrow(tip2, dir.clone().negate(), clamp(bestNeg * 0.42, 0.011, 0.026)); }
       }
     }
     // 이동점: 절대 항상 손끝 위에 있으므로 링이 곧 이동점이다 → 별도 점은 작게 손끝에 표시
