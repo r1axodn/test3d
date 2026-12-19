@@ -2858,8 +2858,10 @@ async function boot() {
           for (const d of dirs) {
             rc.set(p, d); rc.far = 0.25;
             const hits = rc.intersectObjects(bodyMeshes, false);
-            if (!hits.length) continue;
-            const h = hits[0];
+            // 자기 손가락 표면(≈1cm 이내)은 건너뛰고 다른 부위 표면과의 관계만 본다
+            let h = null;
+            for (const hh of hits) { if (hh.distance > 0.011) { h = hh; break; } }
+            if (!h) continue;
             if (h.distance < best) { best = h.distance; outside = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld).dot(d) < 0 : true; }
           }
           out[side + fn] = { p: p.toArray().map((v) => +v.toFixed(3)), gap: best === Infinity ? null : +(outside ? best : -best).toFixed(4) };
