@@ -1087,7 +1087,10 @@ function initThree() {
   });
 
   // ── full-body model (Xbot from three.js examples) ──
+  const BDBG = window.__bodyDbg = { stage: 'request' };
   loader.load('./assets/Xbot.glb', (gltf) => {
+   try {
+    BDBG.stage = 'onload';
     bodyRoot = new THREE.Group();
     bodyRoot.visible = false;
     scene.add(bodyRoot);
@@ -1117,19 +1120,28 @@ function initThree() {
       bodyRestQ[nm] = o.quaternion.clone();
       bodyRestPos[nm] = o.position.clone();
     });
-    if (!BONES.Hips || !BONES.Head || !BONES.LeftArm) { failLoad('전신 3D 모델에서 뼈대를 찾지 못했습니다.'); return; }
+    if (!BONES.Hips || !BONES.Head || !BONES.LeftArm) { BDBG.stage = 'nobones'; BDBG.found = Object.keys(BONES); failLoad('전신 3D 모델에서 뼈대를 찾지 못했습니다.'); return; }
     BONES.Hips.getWorldPosition(bodyRestHipsPos);
     if (BONES.Hips.parent) { const ws = new THREE.Vector3(); BONES.Hips.parent.getWorldScale(ws); bodyHipsUnit = ws.y || 1; }
     initBodyAnchors();
     state.bodyIdle = makeBodyIdle();
     bodyReady = true;
     if (view.mode === 'body') { rig.visible = false; bodyRoot.visible = true; frameBody(view.cam, false); }
+    BDBG.stage = 'done';
+    BDBG.boneCount = Object.keys(BONES).length;
     markLoaded();
+   } catch (e) {
+    BDBG.stage = 'throw'; BDBG.err = String((e && e.stack) || e);
+    console.error('body onLoad: ' + (e && e.message ? e.message : e));
+    failLoad('전신 3D 모델 초기화 오류: ' + (e && e.message ? e.message : e));
+   }
   }, (ev) => {
+    if (ev && ev.total) BDBG.progress = Math.round(ev.loaded / ev.total * 100);
     if (ev && ev.total && !modelReady) $('load-text').textContent = `3D 전신 모델 준비 중… ${Math.min(99, Math.round(ev.loaded / ev.total * 100))}%`;
   }, (err) => {
+    BDBG.stage = 'onerror'; BDBG.err = String((err && err.message) || err);
     console.error('body model load: ' + (err && err.message ? err.message : err));
-    markLoaded();
+    failLoad('전신 3D 모델을 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
   });
 
   return true;
