@@ -2853,7 +2853,7 @@ async function boot() {
       }
       return out;
     },
-    anchorWorldPos(name) { const v = new THREE.Vector3(); const r = anchorWorld(name, v); return r ? r.toArray().map((x) => +x.toFixed(4)) : null; },,
+    anchorWorldPos(name) { const v = new THREE.Vector3(); const r = anchorWorld(name, v); return r ? r.toArray().map((x) => +x.toFixed(4)) : null; },
     get bodyInfo() {
       return {
         ready: bodyReady, bones: Object.keys(BONES), boneCount: Object.keys(BONES).length,
