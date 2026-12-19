@@ -110,8 +110,8 @@ const STATUS_KO = { direct: '얼굴 3D 구현', partial: '얼굴 3D 부분 구�
 const STATUS_TAG = { direct: '얼굴 3D', partial: '얼굴 부분', body_direct: '전신 3D', body_partial: '전신 부분', needs_extra: '추가 요소' };
 const FACE_PARTS = ['머리', '이마', '눈썹', '눈', '귀', '코', '입', '입술', '뺨·턱', '아래턱', '얼굴'];
 const BODY_PARTS = ['목', '어깨', '팔', '손', '가슴·몸통', '골반·엉덩이', '다리', '발'];
-const BODY_CAM_KO = { full: '전신', upper: '상반신', hands: '손·몸통', head_touch: '얼굴 접촉', lower: '하체', feet: '발' };
-const CAM_PRESETS = ['upper', 'hands', 'head_touch', 'full', 'lower', 'feet'];
+const BODY_CAM_KO = { full: '전신', upper: '상반신', neck: '목 클로즈업', hands_close: '손 클로즈업', hands: '손·몸통', head_touch: '얼굴 접촉', lower: '하체', feet: '발' };
+const CAM_PRESETS = ['neck', 'hands_close', 'upper', 'hands', 'head_touch', 'full', 'lower', 'feet'];
 
 let FACE_DATA = null;
 let ALL = [];            // every 001~407 item adapted for catalog
@@ -166,7 +166,8 @@ function makeAdapt(it) {
   const isBody = it.status === 'body_direct' || it.status === 'body_partial';
   return {
     key: 'item:' + it.num, item: it, num: it.num, part: it.part, name: it.title, emo: it.part, hint: it.summary,
-    status: it.status, statusKo: STATUS_KO[it.status], note: it.note || '', gain: 1,
+    status: it.status, statusKo: STATUS_KO[it.status], note: it.note || '', tip: it.tip || '', gain: 1,
+    clip: it.clip || null, similar: it.similar || [],
     model: isBody ? 'body' : (it.status === 'direct' || it.status === 'partial' ? 'face' : null),
     bodyRecipe: isBody ? it.recipe : null,
     playable: isBody || (it.status === 'direct' || it.status === 'partial'),
@@ -199,15 +200,58 @@ const state = {
   opts: { intensity: 0.30, noiseRate: 0.25, scope: 'core', part: '전체' },
   stats: { n: 0, ok: 0, wrong: 0, miss: 0, rtSum: 0, rtN: 0 },
   lab: { intensity: 1.0, values: null, showAll: false },
+  guide: { on: true },          // 접촉점·궤적 가이드 (도감·결과 기본 ON, 관찰 중 항상 OFF)
+  clipOn: false, clipRate: 1,   // 실사 클립 토글
+  srs: { items: {} },           // 경량 SRS (box 0~4)
   idle: null,
   bodyIdle: null,
   clockTime: 0,
 };
 
+// ── 경량 SRS(라이트너 박스) — localStorage
+const SRSKEY = 'mn3d_srs_v1';
+const SRS_DAYS = [0, 1, 3, 7, 14];   // box n → 다음 복습까지 일수
+const DAY = 86400000;
+function loadSrs() { try { const o = JSON.parse(localStorage.getItem(SRSKEY) || 'null'); if (o && o.items && typeof o.items === 'object') state.srs = o; } catch (e) { /* ignore */ } }
+function saveSrs() { try { localStorage.setItem(SRSKEY, JSON.stringify(state.srs)); } catch (e) { /* ignore */ } }
+function srsMark(key, ok) {
+  if (!key) return;
+  const now = Date.now();
+  let it = state.srs.items[key];
+  if (!it) it = state.srs.items[key] = { box: 0, due: 0, right: 0, wrong: 0 };
+  if (ok) {
+    it.right++;
+    it.box = Math.min(4, (it.box || 0) + 1);
+    it.due = now + SRS_DAYS[it.box] * DAY;
+  } else {
+    it.wrong++;
+    it.box = 0;
+    it.due = now;
+  }
+  saveSrs();
+}
+function srsDue(key) {
+  const it = state.srs.items[key];
+  return !!it && it.box < 4 && it.due <= Date.now();
+}
+function reviewAdapters() {
+  const list = [];
+  for (const a of ALL) {
+    if (!a.playable) continue;
+    if (srsDue(a.num)) list.push(a);
+  }
+  for (const c of CORE_ADAPT) if (srsDue(c.key)) list.push(c);
+  return list;
+}
+function reviewKeyOf(ad) { return ad.num ? ad.num : ad.key; }
+
 const cat = {
   open: null, script: null, bodyScript: null, t: 0, t0: 0, t1: 0, rate: 1, playing: false,
   filter: { q: '', part: '전체', status: '전체' }, seq: [],
+  shown: null,                                  // 지금 화면에 재생 중인 신호 (비교 모드에서 A/B)
+  cmp: { on: false, a: null, b: null, active: 'A', auto: false },
 };
+const quizCmp = { on: false, side: 'truth', t: 0, t0: 0, t1: 0, rate: 0.25, playing: true, mine: null };
 
 function loadStats() { try { const o = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (o && typeof o.n === 'number') Object.assign(state.stats, o); } catch (e) { /* ignore */ } }
 function saveStats() { try { localStorage.setItem(SKEY, JSON.stringify(state.stats)); } catch (e) { /* ignore */ } }
@@ -574,6 +618,7 @@ const BODY_ANCHORS = {};   // filled after the model loads: { boneName, local: V
 
 // body model globals
 let bodyRoot = null, bodyReady = false, BONES = {}, bodyRestQ = {}, bodyRestPos = {};
+const bodyMeshes = [];
 let bodyRestHipsPos = new THREE.Vector3();
 let bodyHipsUnit = 1;   // world units per Hips-local unit (Xbot root scale 0.01)
 let dbgPose = null;
@@ -912,6 +957,200 @@ function applyFingers(side, curl, spec) {
   }
 }
 
+// ═══════════════════════════════════════════════ v2.0 가이드 오버레이 (접촉점 · 궤적 · 이동점) ═══════════════════════════════════════════════
+const GUIDE = { group: null, ready: false, rings: [], halos: [], dots: [], lines: [] };
+const G_MAX_RINGS = 6, G_MAX_DOTS = 4, G_MAX_LINES = 8, G_LINE_PTS = 41;
+const COL_GUIDE = 0xf4efe2, COL_TRAIL = 0xdcd5bd;
+
+function initGuide() {
+  if (GUIDE.ready || !scene) return;
+  const g = new THREE.Group();
+  g.visible = false;
+  scene.add(g);
+  const ringGeo = new THREE.RingGeometry(0.0115, 0.0158, 44);
+  const haloGeo = new THREE.RingGeometry(0.019, 0.043, 44);
+  const dotGeo = new THREE.CircleGeometry(0.0062, 20);
+  const mk = (geo, col, op, order) => {
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: op, side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false }));
+    m.visible = false; m.frustumCulled = false; m.renderOrder = order; g.add(m); return m;
+  };
+  for (let i = 0; i < G_MAX_RINGS; i++) GUIDE.rings.push(mk(ringGeo, COL_GUIDE, 0.95, 903));
+  for (let i = 0; i < 2; i++) GUIDE.halos.push(mk(haloGeo, COL_GUIDE, 0.10, 901));
+  for (let i = 0; i < G_MAX_DOTS; i++) GUIDE.dots.push(mk(dotGeo, 0xffffff, 1, 904));
+  for (let i = 0; i < G_MAX_LINES; i++) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(G_LINE_PTS * 3), 3));
+    geo.setDrawRange(0, 0);
+    const ln = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: COL_TRAIL, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, toneMapped: false }));
+    ln.visible = false; ln.frustumCulled = false; ln.renderOrder = 902; g.add(ln); GUIDE.lines.push(ln);
+  }
+  GUIDE.group = g; GUIDE.ready = true;
+}
+
+const _gP = new THREE.Vector3(), _gQ = new THREE.Quaternion(), _gV = new THREE.Vector3(), _gX = new THREE.Vector3();
+function anchorWorld(name, out) {
+  const anc = BODY_ANCHORS[name]; const b = anc && BONES[anc.bone]; if (!b) return null;
+  b.getWorldPosition(_gP); b.getWorldQuaternion(_gQ);
+  out.copy(anc.local).applyQuaternion(_gQ).add(_gP);
+  return out;
+}
+function anchorBoneQ(name, out) {
+  const anc = BODY_ANCHORS[name]; const b = anc && BONES[anc.bone]; if (!b) return null;
+  return b.getWorldQuaternion(out);
+}
+
+// 현재 재생 중인 몸 스크립트(sc)와 시각(t)으로 가이드 오버레이를 갱신
+function updateGuide(sc, t) {
+  const G = GUIDE; if (!G.ready) return;
+  const hide = () => { if (G.group.visible) { G.group.visible = false; for (const m of G.rings) m.visible = false; for (const m of G.halos) m.visible = false; for (const m of G.dots) m.visible = false; for (const m of G.lines) m.visible = false; } };
+  if (!state.guide.on || view.mode !== 'body' || !bodyReady || !sc || !sc.recipe) { hide(); return; }
+  const rc = sc.recipe;
+  const dur = Math.max(0.001, sc.dur || 1), tStart = sc.tStart || 0;
+  const u = clamp((t - tStart) / dur, 0, 1);
+  const ev = (t >= tStart && t <= tStart + dur) ? envU(u, clamp(sc.atk != null ? sc.atk : 0.3, 0.04, 0.48), clamp(sc.dec != null ? sc.dec : 0.32, 0.04, 0.48)) : 0;
+  G.group.visible = true;
+  let nr = 0, nd = 0, nl = 0, nh = 0;
+  for (const side of ['L', 'R']) {
+    const hs = rc['h' + side]; if (!hs) continue;
+    const aw = anchorWorld(hs.a, new THREE.Vector3()); if (!aw) continue;
+    const bq = anchorBoneQ(hs.a, new THREE.Quaternion()); if (!bq) continue;
+    const oscs = (rc.o || []).filter((o) => o.k === 'h' + side);
+    const shown = clamp(0.42 + 0.58 * ev, 0, 1);
+    // 접촉 링 (카메라 빌보드)
+    if (nr < G_MAX_RINGS) {
+      const ring = G.rings[nr++]; ring.visible = true;
+      ring.position.copy(aw); ring.quaternion.copy(camera.quaternion);
+      const k = (hs.pinch >= 0.5 ? 0.78 : 1) * (0.88 + 0.22 * ev);
+      ring.scale.setScalar(k); ring.material.opacity = shown;
+    }
+    // 넓은 손바닥/손끝 쓸기: 부드러운 할로
+    if (hs.pinch < 0.5 && !hs.pt && hs.curl <= 0.6 && nh < G.halos.length) {
+      const h = G.halos[nh++]; h.visible = true;
+      h.position.copy(aw); h.quaternion.copy(camera.quaternion); h.scale.setScalar(0.9 + 0.35 * ev);
+      h.material.opacity = 0.07 + 0.11 * ev;
+    }
+    // 핀치: 두 접점 점 (엄지·검지)
+    if (hs.pinch >= 0.5 && nd < G_MAX_DOTS) {
+      const off = new THREE.Vector3(0.0125, 0, 0).applyQuaternion(bq);
+      for (const sgn of [1, -1]) {
+        if (nd >= G_MAX_DOTS) break;
+        const d = G.dots[nd++]; d.visible = true;
+        d.position.copy(aw).addScaledVector(off, sgn); d.quaternion.copy(camera.quaternion);
+        d.scale.setScalar(0.55 + 0.25 * ev); d.material.opacity = shown;
+      }
+    }
+    if (!oscs.length) continue;
+    // 궤적: p(uj) = anchor + Σ axis_i·amp_i·s_i(uj)
+    const axes = oscs.map((o) => {
+      const axw = new THREE.Vector3(o.ax[0], o.ax[1], o.ax[2]).applyQuaternion(bq);
+      return { axw, amp: o.amp, n: o.n, abs: o.w === 'abs' };
+    });
+    const ptAt = (uu, out) => {
+      out.copy(aw);
+      for (const o of axes) {
+        const s = o.abs ? Math.abs(Math.sin(Math.PI * o.n * uu)) : Math.sin(TAU * o.n * uu);
+        out.addScaledVector(o.axw, o.amp * s);
+      }
+      return out;
+    };
+    if (nl < G_MAX_LINES) {
+      const ln = G.lines[nl++]; ln.visible = true;
+      const pos = ln.geometry.attributes.position;
+      const v = new THREE.Vector3();
+      for (let j = 0; j < G_LINE_PTS; j++) { ptAt(j / (G_LINE_PTS - 1), v); pos.setXYZ(j, v.x, v.y, v.z); }
+      pos.needsUpdate = true; ln.geometry.setDrawRange(0, G_LINE_PTS);
+      ln.material.opacity = 0.34 + 0.5 * ev;
+    }
+    // 극점(최대 변위)과 화살촉 — abs(두드림): 한쪽 →, sin(왕복): 양쪽 ↔
+    const peak = new THREE.Vector3(), tmp = new THREE.Vector3();
+    let best = -1, bestU = 0, minD = 0, minU = 0;
+    for (let j = 0; j <= 32; j++) {
+      ptAt(j / 32, tmp); const dd = tmp.distanceTo(aw);
+      if (dd > best) { best = dd; bestU = j / 32; }
+    }
+    ptAt(bestU, peak);
+    const dir = peak.clone().sub(aw);
+    if (dir.lengthSq() > 1e-8 && best > 0.004) {
+      dir.normalize();
+      const perp = new THREE.Vector3().crossVectors(dir, camera.getWorldDirection(new THREE.Vector3())).normalize();
+      const addArrow = (tip, d, len) => {
+        if (nl >= G_MAX_LINES) return;
+        const ln = G.lines[nl++]; ln.visible = true;
+        const pos = ln.geometry.attributes.position;
+        const w1 = tip.clone().addScaledVector(d, -len).addScaledVector(perp, len * 0.56);
+        const w2 = tip.clone().addScaledVector(d, -len).addScaledVector(perp, -len * 0.56);
+        pos.setXYZ(0, w1.x, w1.y, w1.z); pos.setXYZ(1, tip.x, tip.y, tip.z); pos.setXYZ(2, w2.x, w2.y, w2.z);
+        pos.needsUpdate = true; ln.geometry.setDrawRange(0, 3);
+        ln.material.opacity = 0.4 + 0.5 * ev;
+      };
+      addArrow(peak, dir, 0.014);
+      const isAbs = axes.some((o) => o.abs);
+      if (!isAbs) {
+        // sin 왕복: 반대쪽 극점에도 화살촉
+        let bestNeg = -1, negU = 0;
+        for (let j = 0; j <= 32; j++) {
+          ptAt(j / 32, tmp); const sgn = tmp.clone().sub(aw).dot(dir);
+          if (-sgn > bestNeg) { bestNeg = -sgn; negU = j / 32; }
+        }
+        if (bestNeg > 0.004) { const tip2 = ptAt(negU, new THREE.Vector3()); addArrow(tip2, dir.clone().negate(), 0.014); }
+      }
+    }
+    // 이동점 (현재 위상)
+    if (nd < G_MAX_DOTS) {
+      const d = G.dots[nd++]; d.visible = true;
+      ptAt(u, d.position); d.quaternion.copy(camera.quaternion);
+      d.scale.setScalar(0.92 + 0.18 * ev); d.material.opacity = 0.4 + 0.6 * ev;
+    }
+  }
+  for (let i = nr; i < G.rings.length; i++) G.rings[i].visible = false;
+  for (let i = nh; i < G.halos.length; i++) G.halos[i].visible = false;
+  for (let i = nd; i < G.dots.length; i++) G.dots[i].visible = false;
+  for (let i = nl; i < G.lines.length; i++) G.lines[i].visible = false;
+}
+
+// ── 손 모양 · 접촉 부위 · 방향 요약 태그
+const ANCHOR_KO = {
+  forehead: '이마', templeL: '관자놀이', templeR: '관자놀이', browL: '눈썹 바깥', browR: '눈썹 바깥', eyeL: '눈가', eyeR: '눈가',
+  cheekL: '뺨', cheekR: '뺨', nose: '코', philtrum: '인중', mouth: '입가', lipL: '윗입술', lipR: '윗입술', chin: '턱끝',
+  jawL: '아래턱 옆', jawR: '아래턱 옆', underChin: '턱밑', earL: '귀(귓불)', earR: '귀(귓불)', backHead: '뒤통수', headTop: '정수리',
+  crown: '정수리 뒤', behindHeadL: '머리 뒤', behindHeadR: '머리 뒤', nape: '목덜미', neckFront: '목 앞', neckSideL: '목 옆', neckSideR: '목 옆',
+  neckBack: '목덜미', throat: '목 앞(후두)', sternum: '목 아래 오목', collarL: '쇄골·깃', collarR: '쇄골·깃', chest: '가슴', chestL: '가슴 왼쪽', chestR: '가슴 오른쪽',
+  crossR: '반대쪽 팔', crossL: '반대쪽 팔', oppShoulderR: '반대쪽 어깨', oppShoulderL: '반대쪽 어깨', oppArmR: '반대쪽 팔', oppArmL: '반대쪽 팔',
+  belly: '배', waistL: '옆구리', waistR: '옆구리', hipL: '골반 옆', hipR: '골반 옆', pocketL: '주머니', pocketR: '주머니', groin: '아랫배',
+  backL: '등', backR: '등', thighL: '허벅지', thighR: '허벅지', thighSideL: '허벅지 옆', thighSideR: '허벅지 옆', kneeL: '무릎', kneeR: '무릎',
+  shinL: '정강이', shinR: '정강이', ankleL: '발목', ankleR: '발목', toeL: '발끝', toeR: '발끝',
+};
+function handShapeKo(h) {
+  if (h.pinch >= 0.5) return '엄지·검지 집기';
+  if (h.pt) return '검지 끝';
+  if (h.curl >= 0.8) return '주먹';
+  if (h.curl <= 0.45) return '편 손바닥';
+  if (h.curl >= 0.62) return '손끝 모아';
+  return '손끝 접촉';
+}
+function axisWord(ax) {
+  const A = Math.abs, x = ax[0], y = ax[1], z = ax[2];
+  if (A(y) >= A(x) && A(y) >= A(z)) return y > 0 ? '위로' : '아래로';
+  if (A(z) >= A(x)) return z > 0 ? '몸쪽으로' : '바깥쪽으로';
+  return '옆으로';
+}
+function guideText(rc) {
+  if (!rc) return '';
+  const out = [];
+  for (const side of ['L', 'R']) {
+    const h = rc['h' + side]; if (!h) continue;
+    const oscs = (rc.o || []).filter((o) => o.k === 'h' + side);
+    let motion = '정지 접촉';
+    if (oscs.length) {
+      let big = oscs[0], bigV = 0;
+      for (const o of oscs) { const v = Math.hypot(o.ax[0], o.ax[1], o.ax[2]) * Math.abs(o.amp); if (v > bigV) { bigV = v; big = o; } }
+      motion = (big.w === 'abs' ? '두드림' : '왕복') + ' · ' + axisWord(big.ax) + ' ×' + big.n;
+    }
+    out.push((side === 'L' ? '왼손' : '오른손') + ' ' + handShapeKo(h) + ' · ' + (ANCHOR_KO[h.a] || h.a) + ' · ' + motion);
+  }
+  return out.join('  /  ');
+}
+
 function bodyRecipeSummary(rc) {
   if (!rc) return '';
   const parts = [];
@@ -972,14 +1211,16 @@ function initThree() {
   rig = new THREE.Group();
   scene.add(rig);
 
-  const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.28);
+  const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.30);
   scene.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff1de, 2.25);
-  const fill = new THREE.DirectionalLight(0xd9cfc4, 0.5);
-  const rim = new THREE.DirectionalLight(0xdde6f5, 2.1);
-  const bounce = new THREE.DirectionalLight(0xffe6d0, 0.25);
-  for (const l of [key, fill, rim, bounce]) { scene.add(l); scene.add(l.target); }
-  window.__lights = { key, fill, rim, bounce, hemi };
+  // v2.0 3점 림 라이트: 키(앞쪽 위) · 부드러운 필 + 뒤쪽에서 턱선·목선·손가락 마디 윤곽을 세우는 rimR / rimL
+  const key = new THREE.DirectionalLight(0xfff1de, 2.05);
+  const fill = new THREE.DirectionalLight(0xd9cfc4, 0.40);
+  const rim = new THREE.DirectionalLight(0xdde6f5, 2.35);
+  const rimL = new THREE.DirectionalLight(0xcfdcf0, 1.15);
+  const bounce = new THREE.DirectionalLight(0xffe6d0, 0.22);
+  for (const l of [key, fill, rim, rimL, bounce]) { scene.add(l); scene.add(l.target); }
+  window.__lights = { key, fill, rim, rimL, bounce, hemi };
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -996,6 +1237,7 @@ function initThree() {
   controls.minPolarAngle = Math.PI / 2 - 0.28;
   controls.maxPolarAngle = Math.PI / 2 + 0.16;
   controls.addEventListener('start', () => { if (camAnim) { camAnim = null; controls.enabled = true; } });
+  initGuide();
 
   const loader = new GLTFLoader();
   const ktx2 = new KTX2Loader().detectSupport(renderer);
@@ -1043,10 +1285,11 @@ function initThree() {
 
     const h = headSize.y;
     const setL = (l, dx, dy, dz) => { l.position.set(headCenter.x + dx * h, headCenter.y + dy * h, headCenter.z + dz * h); l.target.position.copy(headCenter); l.target.updateMatrixWorld(); };
-    setL(key, -0.85, 0.65, 1.5);
-    setL(fill, 1.1, 0.1, 1.2);
-    setL(rim, 0.55, 0.8, -1.4);
-    setL(bounce, 0.0, -0.7, 1.2);
+    setL(key, -0.85, 0.62, 1.35);
+    setL(fill, 1.05, 0.05, 1.25);
+    setL(rim, 0.72, 0.62, -1.30);
+    setL(rimL, -0.66, 0.5, -1.35);
+    setL(bounce, 0.0, -0.72, 1.15);
 
     W = new Float32Array(N);
     state.lab.values = new Float32Array(N);
@@ -1108,6 +1351,7 @@ function initThree() {
     root.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = false;
+      bodyMeshes.push(o);
       const mn = (o.material && o.material.name) || '';
       if (mn.includes('Joints')) o.material = matJoint;
       else if (mn.includes('HighLimbs') || mn.includes('Beta')) o.material = matBody;
@@ -1173,6 +1417,8 @@ function viewportSetup() {
 const BODY_CAMS = {
   full: { y0: -0.05, y1: 1.90, xw: 1.05 },
   upper: { y0: 0.86, y1: 1.93, xw: 1.04 },
+  neck: { y0: 1.37, y1: 1.77, xw: 0.56, az: -14, el: 3 },
+  hands_close: { y0: 1.20, y1: 1.68, xw: 0.60, az: 8, el: 2 },
   hands: { y0: 0.92, y1: 1.74, xw: 0.9 },
   head_touch: { y0: 1.34, y1: 1.90, xw: 0.66 },
   lower: { y0: 0.04, y1: 1.26, xw: 0.86 },
@@ -1194,7 +1440,8 @@ function frameBody(preset, animate = true) {
   const dist = Math.max(dH, dW);
   const cy = (c.y0 + c.y1) / 2;
   const target = new THREE.Vector3(0, cy, 0);
-  const pos = new THREE.Vector3(0.06 * dist, cy + 0.035 * dist, dist);
+  const az = (c.az == null ? 3.4 : c.az) * D2R, el = (c.el == null ? 2 : c.el) * D2R;
+  const pos = new THREE.Vector3(Math.sin(az) * dist, cy + Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
   camera.near = Math.max(0.05, dist * 0.04);
   camera.far = dist * 8;
   camera.updateProjectionMatrix();
@@ -1261,6 +1508,7 @@ function onResize() {
   if (!modelReady) return;
   if (view.mode === 'face') frameCamera();
   else if (bodyReady) frameBody(view.cam, false);
+  layoutClip();
 }
 
 // ─────────────────────────────────────────────── quiz scope & pool
@@ -1269,21 +1517,22 @@ function scopeBasePool(scope) {
   if (scope === 'direct') return ALL.filter((a) => a.status === 'direct');
   if (scope === 'partial') return ALL.filter((a) => a.status === 'direct' || a.status === 'partial');
   if (scope === 'body') return ALL.filter((a) => a.status === 'body_direct' || a.status === 'body_partial');
+  if (scope === 'review') return reviewAdapters();
   return ALL.filter((a) => a.status === 'direct' || a.status === 'partial' || a.status === 'body_direct' || a.status === 'body_partial');
 }
 
 function currentPool() {
   const base = scopeBasePool(state.opts.scope);
-  if (state.opts.scope === 'core' || state.opts.part === '전체') return base;
+  if (state.opts.scope === 'core' || state.opts.scope === 'review' || state.opts.part === '전체') return base;
   return base.filter((a) => a.part === state.opts.part);
 }
 
 function updatePoolNote() {
   const pool = currentPool();
-  const label = { core: '핵심 16종', direct: '얼굴 3D 구현', partial: '얼굴+부분 구현', body: '전신 3D 전체', all: '얼굴+전신 전체' }[state.opts.scope];
-  const partTxt = state.opts.part === '전체' ? '' : ` · ${state.opts.part}`;
-  const modelTxt = state.opts.scope === 'body' ? '전신 3D 뼈대 모델' : (state.opts.scope === 'all' ? '얼굴 3D + 전신 3D 뼈대' : '얼굴 3D 모델');
-  $('q-pool-note').innerHTML = `풀 <b>${pool.length}</b>종 (${label}${partTxt}) · ${modelTxt} · <button class="link info-open">자세히</button>`;
+  const label = { core: '핵심 16종', direct: '얼굴 3D 구현', partial: '얼굴+부분 구현', body: '전신 3D 전체', all: '얼굴+전신 전체', review: '오답 복습' }[state.opts.scope];
+  const partTxt = (state.opts.part === '전체' || state.opts.scope === 'review') ? '' : ` · ${state.opts.part}`;
+  const modelTxt = state.opts.scope === 'body' ? '전신 3D 뼈대 모델' : ((state.opts.scope === 'all' || state.opts.scope === 'review') ? '얼굴 3D + 전신 3D 뼈대' : '얼굴 3D 모델');
+  $('q-pool-note').innerHTML = `풀 <b>${pool.length}</b>종 (${label}${partTxt}) · ${modelTxt} · <button class=\"link info-open\">자세히</button>`;
   const btn = $('q-pool-note').querySelector('.info-open');
   if (btn) btn.addEventListener('click', () => { $('info').hidden = false; });
 }
@@ -1308,6 +1557,7 @@ function buildScopeOptions() {
   $('opt-scope').value = state.opts.scope;
   buildPartOptions();
   updatePoolNote();
+  updateSrsUI();
 }
 
 // ─────────────────────────────────────────────── quiz UI
@@ -1349,7 +1599,9 @@ function updateStatsLine() {
 
 function newRound() {
   const pool = currentPool();
-  if (!pool.length) return;
+  if (!pool.length) { updatePoolNote(); return; }
+  quizCmp.on = false; quizCmp.auto = false;
+  $('r-cmp').hidden = true;
   const seed = (Math.random() * 0x7fffffff) >>> 0;
   const opts = { intensity: state.opts.intensity, noiseRate: state.opts.noiseRate, pool };
   const script = makeScript(seed, opts);
@@ -1366,6 +1618,10 @@ function newRound() {
   else setView('face');
   renderSheetChoices();
   updateQuizUI();
+  updateSrsUI();
+  updateMediaSeg();
+  hideClip();
+  hideQuizCmpUI();
 }
 
 function renderSheetChoices() {
@@ -1450,14 +1706,35 @@ function resolve(answerKey, timedOut) {
   if (verdict === 'hit' && rt != null && rt >= 0 && rt <= 4) { S.rtSum += rt; S.rtN++; }
   saveStats();
   state.last = { verdict, answerKey, rt, timedOut };
+  // ── 경량 SRS: 틀리거나 놓친 신호는 즉시 복습 큐로(box 0), 맞히면 박스 상승
+  if (sc.kind === 'signal') {
+    const key = reviewKeyOf(sc.signal);
+    if (verdict === 'hit') srsMark(key, true); else srsMark(key, false);
+  }
+  if (verdict === 'wrong' && answerKey && answerKey !== 'none') {
+    const ad = state.round.choices.find((x) => x.key === answerKey) || state.round.pool.find((x) => x.key === answerKey);
+    if (ad) srsMark(reviewKeyOf(ad), false);
+  }
   buildResult();
   updateStatsLine();
+  updateSrsUI();
   startReplay(0.25);
+}
+
+function hideQuizCmpUI() {
+  const rc = $('r-cmp'); if (rc) rc.hidden = true;
+  const bc = $('btn-cmp'); if (bc) bc.hidden = true;
+  const rg = $('r-guide'); if (rg) rg.hidden = true;
+  const gt = $('r-guide-tag'); if (gt) { gt.hidden = true; gt.textContent = ''; }
+  const rm = $('r-mediaseg'); if (rm) rm.hidden = true;
+  for (const el of document.querySelectorAll('.clip-rate')) el.hidden = true;
 }
 
 function buildResult() {
   const sc = state.round.script;
   const last = state.last;
+  quizCmp.on = false; quizCmp.auto = false;
+  $('r-cmp').hidden = true;
   const vEl = $('r-verdict');
   const vText = { hit: '적중', pass: '통과 · 변화 없음', wrong: '오답', miss: '놓침' }[last.verdict];
   vEl.textContent = vText;
@@ -1505,6 +1782,12 @@ function buildResult() {
       if (sc.osc) parts.push(`osc ×${sc.osc.cycles}`);
       $('r-values').textContent = parts.join('  ·  ');
     }
+    // 가이드 요약 태그 (전신 3D) · 가이드 토글
+    const isBody = sc.model === 'body';
+    const gtxt = isBody ? guideText(sc.recipe) : '';
+    $('r-guide-tag').textContent = gtxt; $('r-guide-tag').hidden = !gtxt;
+    $('r-guide').hidden = !isBody;
+    updateGuideToggleUI();
   } else {
     $('r-name').textContent = '변화 없음';
     $('r-emo').textContent = '노이즈 · ' + NOISE_KO[sc.noise || 'nothing'];
@@ -1515,6 +1798,8 @@ function buildResult() {
     } else {
       $('r-values').textContent = sc.noise === 'blink' ? 'eyeBlink_L/R 1.00  ·  노이즈(깜빡임)' : '적용된 표정 블렌드셰이프 없음';
     }
+    $('r-guide-tag').hidden = true; $('r-guide').hidden = true;
+    $('r-guide-tag').textContent = '';
   }
 
   const mine = $('r-mine');
@@ -1522,6 +1807,71 @@ function buildResult() {
   else if (last.answerKey === 'none') mine.textContent = '내 선택: 변화 없음';
   else mine.textContent = '내 선택: ' + labelOfKey(last.answerKey);
   mine.hidden = !mine.textContent || last.verdict === 'hit' || last.verdict === 'pass';
+
+  // 오답이면 '내 선택 ↔ 정답 교차 비교' 버튼
+  const canCmp = last.verdict === 'wrong' && last.answerKey && last.answerKey !== 'none';
+  $('btn-cmp').hidden = !canCmp;
+  updateMediaSeg();
+  updateSrsTag();
+  updateQuizCmpUI();
+}
+
+// ── 훈련 결과: 내 선택 ↔ 정답 교차 비교
+function scriptForAdapter(ad) {
+  if (!ad || !ad.playable) return null;
+  if (ad.model === 'body') return makeBodyCatalogScript(ad);
+  return makeCatalogScript(ad);
+}
+function quizCmpScript() { return quizCmp.side === 'mine' ? quizCmp.mine : state.round.script; }
+function updateQuizCmpUI() {
+  $('r-cmp-mine').classList.toggle('on', quizCmp.side === 'mine');
+  $('r-cmp-truth').classList.toggle('on', quizCmp.side === 'truth');
+  $('r-cmp-auto').classList.toggle('on', !!quizCmp.auto);
+  const lbl = $('r-replay-label');
+  if (quizCmp.on) lbl.textContent = (quizCmp.side === 'mine' ? '내 선택' : '정답') + (quizCmp.auto ? ' ⇄ 자동 교차' : (quizCmp.rate === 0.25 ? ' · 0.25× 교차' : ' · 1× 교차'));
+  for (const id of ['btn-slow', 'btn-real', 'btn-peak']) { const el = $(id); if (el) el.hidden = quizCmp.on; }
+  const rt = $('r-track'); if (rt) rt.hidden = quizCmp.on;
+}
+function applyQuizCmpView() {
+  const sc = quizCmpScript(); if (!sc) return;
+  if (sc.model === 'body') setView('body', { cam: sc.cam || 'upper', instant: true });
+  else setView('face');
+  updateCamChips();
+}
+function openQuizCmp() {
+  if (state.phase !== 'reveal' || !state.round || state.round.script.kind !== 'signal') return;
+  if (!state.last || state.last.verdict !== 'wrong' || !state.last.answerKey || state.last.answerKey === 'none') return;
+  const r = state.round;
+  const ad = r.choices.find((x) => x.key === state.last.answerKey) || r.pool.find((x) => x.key === state.last.answerKey);
+  if (!ad || !ad.playable) return;
+  quizCmp.on = true; quizCmp.auto = false; quizCmp.mineAd = ad; quizCmp.mine = scriptForAdapter(ad);
+  quizCmp.side = 'mine'; quizCmp.t = 0; quizCmp.rate = 0.25; quizCmp.playing = true;
+  quizCmp.t1 = quizCmp.mine.tStart + quizCmp.mine.dur + 0.85;
+  $('r-cmp').hidden = false;
+  $('r-cmp-mine').textContent = '내 선택 · ' + labelOfKey(state.last.answerKey);
+  const sig = r.script.signal;
+  $('r-cmp-truth').textContent = '정답 · ' + (sig.num ? '#' + sig.num + ' ' + sig.name : sig.name);
+  $('btn-cmp').hidden = true;
+  hideClip();
+  applyQuizCmpView();
+  updateQuizCmpUI();
+}
+function closeQuizCmp() {
+  if (!quizCmp.on) return;
+  quizCmp.on = false; quizCmp.auto = false;
+  $('r-cmp').hidden = true;
+  const sc = state.round.script;
+  if (sc.model === 'body') setView('body', { cam: sc.cam || 'upper' });
+  else setView('face');
+  updateQuizCmpUI();
+  $('r-replay-label').textContent = state.replay.rate === 0.25 ? '0.25× 슬로우 리플레이' : '1× 리플레이';
+  updateMediaSeg();
+  syncClip();
+}
+function setQuizCmpSide(side) {
+  if (!quizCmp.on) return;
+  quizCmp.side = side; quizCmp.t = 0; quizCmp.playing = true; quizCmp.auto = false;
+  applyQuizCmpView(); updateQuizCmpUI();
 }
 
 function setReplayTrack() {
@@ -1544,13 +1894,18 @@ function startReplay(rate) {
   const t1 = sc.tStart + sc.dur + 0.55;
   state.replay = { t: t0, t0, t1, rate, playing: true };
   state.phase = 'reveal';
+  quizCmp.on = false;
   $('r-replay-label').textContent = rate === 0.25 ? '0.25× 슬로우 리플레이' : (rate === 0.5 ? '0.5× 리플레이' : '1× 리플레이');
   updateQuizUI();
   setReplayTrack();
+  updateQuizCmpUI();
+  updateMediaSeg();
+  syncClip();
 }
 
 function setReplayPeak() {
   if (state.phase !== 'reveal' || !state.round) return;
+  if (quizCmp.on) { quizCmp.playing = false; quizCmp.t = quizCmp.mine ? (quizCmpScript().tStart + quizCmpScript().dur * 0.5) : quizCmp.t; updateQuizCmpUI(); return; }
   const sc = state.round.script;
   state.replay.t = sc.tStart + sc.dur * 0.5;
   state.replay.playing = false;
@@ -1561,6 +1916,23 @@ function setReplayPeak() {
 function tickQuiz(dt) {
   const st = state;
   if (!st.round) return;
+  if (st.phase === 'reveal' && quizCmp.on) {
+    const cs = quizCmpScript();
+    if (quizCmp.playing) {
+      quizCmp.t += dt * quizCmp.rate;
+      if (quizCmp.t >= quizCmp.t1) {
+        if (quizCmp.auto) {
+          quizCmp.side = quizCmp.side === 'mine' ? 'truth' : 'mine';
+          quizCmp.t = 0;
+          applyQuizCmpView(); updateQuizCmpUI();
+        } else quizCmp.t = 0;
+      }
+    }
+    const tt2 = quizCmp.t;
+    if (cs.model === 'body') { evaluateBody(cs, tt2); applyBody(); updateGuide(cs, tt2); }
+    else { const pose2 = evaluateScript(cs, tt2, W); applyPose(W, pose2); updateGuide(null, 0); }
+    return;
+  }
   const sc = st.round.script;
   let tt = st.t;
   if (st.phase === 'live') {
@@ -1568,6 +1940,7 @@ function tickQuiz(dt) {
     if (st.t >= sc.deadline) { resolve(null, true); return; }
     tt = st.t;
     setTrackLive(st.t / sc.deadline);
+    updateGuide(null, 0);
   } else if (st.phase === 'reveal') {
     const rp = st.replay;
     if (rp.playing) {
@@ -1576,21 +1949,88 @@ function tickQuiz(dt) {
       setReplayTrack();
     }
     tt = rp.t;
+  } else {
+    updateGuide(null, 0);
   }
   if (sc.model === 'body') {
     evaluateBody(sc, tt);
     applyBody();
+    if (st.phase === 'reveal') updateGuide(sc, tt); else updateGuide(null, 0);
   } else {
     const pose = evaluateScript(sc, tt, W);
     applyPose(W, pose);
+    updateGuide(null, 0);
   }
+}
+
+// ─────────────────────────────────────────────── SRS 숙련도 · 복습 표시
+function masteryData() {
+  const out = [];
+  for (const p of FACE_DATA.parts) {
+    let total = 0, seen = 0, learned = 0;
+    for (const a of ALL) {
+      if (a.part !== p || !a.playable) continue;
+      total++;
+      const e = state.srs.items[a.num];
+      if (e) { seen++; if (e.box >= 2) learned++; }
+    }
+    if (total) out.push({ part: p, total, seen, learned });
+  }
+  return out;
+}
+function renderMastery(el, compact) {
+  if (!el) return;
+  const rows = masteryData().filter((r) => !compact || r.seen > 0);
+  el.innerHTML = '';
+  if (!rows.length) {
+    const d = document.createElement('div'); d.className = 'mnote';
+    d.textContent = compact ? '아직 기록이 없습니다 — 훈련을 시작하면 부위별 진행이 쌓입니다.' : '';
+    el.appendChild(d); return;
+  }
+  for (const r of rows) {
+    const row = document.createElement('div'); row.className = 'mrow';
+    const p = document.createElement('span'); p.className = 'mp'; p.textContent = r.part;
+    const bar = document.createElement('span'); bar.className = 'mbar';
+    const fill = document.createElement('i'); fill.style.width = (r.learned / r.total * 100).toFixed(1) + '%';
+    bar.appendChild(fill);
+    const n = document.createElement('span'); n.className = 'mn'; n.textContent = r.learned + '/' + r.total;
+    row.append(p, bar, n);
+    el.appendChild(row);
+  }
+}
+function updateSrsTag() {
+  // 결과 화면의 SRS 박스 표시
+  const el = $('r-srs'); if (!el) return;
+  const sc = state.round && state.round.script;
+  if (!sc || sc.kind !== 'signal') { el.hidden = true; return; }
+  const e = state.srs.items[reviewKeyOf(sc.signal)];
+  if (!e) { el.hidden = true; return; }
+  el.hidden = false;
+  const lbl = e.box === 0 ? '복습 대기' : ('박스 ' + e.box + ' · ' + (e.box >= 4 ? '완료' : SRS_DAYS[e.box] + '일 후 복습'));
+  el.textContent = 'SRS ' + lbl + ' (✓' + e.right + ' ✗' + e.wrong + ')';
+}
+function updateSrsUI() {
+  const n = reviewAdapters().length;
+  const rn = $('review-n'); if (rn) rn.textContent = n;
+  const crn = $('c-review-n'); if (crn) crn.textContent = n;
+  const btn = $('btn-review');
+  if (btn) { btn.disabled = n === 0; btn.classList.toggle('off', n === 0); }
+  const opt = $('opt-scope');
+  if (opt) {
+    const o = opt.querySelector('option[value="review"]');
+    if (o) { o.textContent = '오답 복습 (' + n + ')'; o.disabled = n === 0; }
+  }
+  renderMastery($('c-mastery-bars'), false);
+  renderMastery($('q-mastery'), true);
+  updateSrsTag();
 }
 
 // ─────────────────────────────────────────────── catalog
 function buildCatalogUI() {
   const c = (FACE_DATA && FACE_DATA.counts) || {};
+  const clipN = ALL.filter((a) => a.clip).length;
   const cs = $('c-stats');
-  cs.innerHTML = `얼굴 3D <b>${c.face_direct || 0}</b> · 얼굴 부분 <b>${c.face_partial || 0}</b> · 전신 3D <b>${c.body_direct || 0}</b> · 전신 부분 <b>${c.body_partial || 0}</b> · 추가 요소 필요 <b>${c.needs_extra || 0}</b> · 합계 <b>${ALL.length}</b>`;
+  cs.innerHTML = `얼굴 3D <b>${c.face_direct || 0}</b> · 얼굴 부분 <b>${c.face_partial || 0}</b> · 전신 3D <b>${c.body_direct || 0}</b> · 전신 부분 <b>${c.body_partial || 0}</b> · 추가 요소 필요 <b>${c.needs_extra || 0}</b> · 합계 <b>${ALL.length}</b> · 실사 클립 <b>${clipN}</b>`;
 
   const pw = $('c-parts');
   pw.innerHTML = '';
@@ -1609,7 +2049,7 @@ function buildCatalogUI() {
 
   const sw = $('c-status');
   sw.innerHTML = '';
-  const sts = [['전체', '전체'], ['direct', '얼굴 3D'], ['partial', '얼굴 부분'], ['body_direct', '전신 3D'], ['body_partial', '전신 부분'], ['needs_extra', '추가 요소']];
+  const sts = [['전체', '전체'], ['direct', '얼굴 3D'], ['partial', '얼굴 부분'], ['body_direct', '전신 3D'], ['body_partial', '전신 부분'], ['needs_extra', '추가 요소'], ['clip', '실사 클립']];
   for (const [v, label] of sts) {
     const b = document.createElement('button');
     b.dataset.status = v; b.textContent = label;
@@ -1628,7 +2068,7 @@ function buildCatalogUI() {
   for (const preset of CAM_PRESETS) {
     const b = document.createElement('button');
     b.className = 'chip cam'; b.dataset.cam = preset; b.textContent = BODY_CAM_KO[preset];
-    b.addEventListener('click', () => { if (cat.open && cat.open.model === 'body') { setView('body', { cam: preset }); updateCamChips(); } });
+    b.addEventListener('click', () => { if (cat.shown && cat.shown.model === 'body') { setView('body', { cam: preset }); updateCamChips(); } });
     cw.appendChild(b);
   }
 
@@ -1639,6 +2079,18 @@ function buildCatalogUI() {
   $('d-peak').addEventListener('click', setCatalogPeak);
   $('d-prev').addEventListener('click', () => catalogStep(-1));
   $('d-next').addEventListener('click', () => catalogStep(1));
+  $('d-guide').addEventListener('click', () => { state.guide.on = !state.guide.on; updateGuideToggleUI(); });
+  for (const b of $('d-mediaseg').querySelectorAll('button')) b.addEventListener('click', () => setClipMode(b.dataset.clip));
+  $('d-cmp-open').addEventListener('click', openCompare);
+  $('d-cmp-close').addEventListener('click', closeCompare);
+  $('d-cmp-a').addEventListener('click', () => setCompareActive('A'));
+  $('d-cmp-b').addEventListener('click', () => setCompareActive('B'));
+  $('d-cmp-auto').addEventListener('click', () => {
+    if (!cat.cmp.on) return;
+    cat.cmp.auto = !cat.cmp.auto;
+    if (cat.cmp.auto) { const other = cat.cmp.active === 'A' ? 'B' : 'A'; cat.cmp.active = other; showCatalogItem(cmpAd(other), cat.rate); }
+    renderCmpBox();
+  });
   renderCatalogList();
 }
 
@@ -1646,7 +2098,8 @@ function catalogFiltered() {
   const q = (cat.filter.q || '').trim().toLowerCase();
   return ALL.filter((a) => {
     if (cat.filter.part !== '전체' && a.part !== cat.filter.part) return false;
-    if (cat.filter.status !== '전체' && a.status !== cat.filter.status) return false;
+    if (cat.filter.status === 'clip') { if (!a.clip) return false; }
+    else if (cat.filter.status !== '전체' && a.status !== cat.filter.status) return false;
     if (q && !(a.num.includes(q) || a.name.toLowerCase().includes(q))) return false;
     return true;
   });
@@ -1665,6 +2118,7 @@ function renderCatalogList() {
     b.className = 'cl-row'; b.dataset.num = a.num;
     const n = document.createElement('span'); n.className = 'cl-num'; n.textContent = '#' + a.num;
     const t = document.createElement('span'); t.className = 'cl-title'; t.textContent = a.name;
+    if (a.clip) { const v = document.createElement('span'); v.className = 'cl-clip'; v.textContent = '실사'; b.appendChild(v); }
     const g = document.createElement('span'); g.className = 'cl-tag t-' + a.status; g.textContent = STATUS_TAG[a.status];
     b.append(n, t, g);
     b.addEventListener('click', () => openCatalog(a));
@@ -1673,8 +2127,29 @@ function renderCatalogList() {
   wrap.appendChild(frag);
 }
 
+function cmpAd(side) { return side === 'A' ? cat.cmp.a : cat.cmp.b; }
+
 function openCatalog(a) {
   cat.open = a;
+  cat.cmp.on = false; cat.cmp.a = null; cat.cmp.b = null; cat.cmp.active = 'A'; cat.cmp.auto = false;
+  showCatalogItem(a, 1);
+  $('panel-catalog').scrollTop = 0;
+}
+
+function updateGuideToggleUI() {
+  const b = $('d-guide'); if (!b) return;
+  b.classList.toggle('on', !!state.guide.on);
+  b.textContent = state.guide.on ? '가이드 ON' : '가이드 OFF';
+  const r = $('r-guide'); if (r) { r.classList.toggle('on', !!state.guide.on); r.textContent = state.guide.on ? '가이드 ON' : '가이드 OFF'; }
+}
+
+function updateCmpUI() {
+  $('d-cmp-open').hidden = !(cat.open && cat.open.playable && !cat.cmp.on && (cat.open.similar || []).some((n) => ALL_BY_NUM[n] && ALL_BY_NUM[n].playable));
+  $('d-cmp-box').hidden = !(cat.cmp.on && cat.shown && cat.shown.playable);
+}
+
+function showCatalogItem(a, rate) {
+  cat.shown = a;
   const playable = !!a.playable;
   const isBody = a.model === 'body';
   $('c-browse').hidden = true;
@@ -1683,15 +2158,26 @@ function openCatalog(a) {
   $('d-title').textContent = a.name;
   $('d-badge').textContent = STATUS_TAG[a.status];
   $('d-badge').className = 'badge s-' + a.status;
-  $('d-meta').textContent = a.part + ' · ' + a.statusKo + (isBody ? ' · 전신 뼈대' : ' · 얼굴');
+  $('d-meta').textContent = a.part + ' · ' + a.statusKo + (isBody ? ' · 전신 뼈대' : ' · 얼굴') + (a.clip ? ' · 실사 클립' : '');
   $('d-sum').textContent = a.item.summary;
   const noteEl = $('d-note');
   if (a.status === 'partial' || a.status === 'body_partial') { noteEl.hidden = false; noteEl.textContent = '빠진 요소 — ' + a.note; }
   else { noteEl.hidden = true; noteEl.textContent = ''; }
+  const tipEl = $('d-tip');
+  if (a.status === 'needs_extra' && a.tip) { tipEl.hidden = false; tipEl.textContent = a.tip; } else { tipEl.hidden = true; tipEl.textContent = ''; }
   $('d-play').hidden = !playable;
   $('d-msg').hidden = playable;
   $('d-cams').hidden = !(playable && isBody);
   $('d-bs-head').textContent = isBody ? '적용 관절 값' : '적용 블렌드셰이프';
+  $('d-mediaseg').hidden = !a.clip;
+  updateMediaSeg();
+  const gt = (isBody && a.bodyRecipe) ? guideText(a.bodyRecipe) : '';
+  $('d-guide-tag').textContent = gt;
+  $('d-guide-tag').hidden = !gt;
+  $('d-guide').hidden = !isBody;
+  updateGuideToggleUI();
+  updateCmpUI();
+  if (cat.cmp.on) renderCmpBox();
   if (!playable) {
     $('d-msg').textContent = '3D 모델로는 재생할 수 없습니다 — ' + a.note;
     cat.script = null; cat.bodyScript = null; cat.playing = false;
@@ -1700,20 +2186,73 @@ function openCatalog(a) {
     cat.bodyScript = makeBodyCatalogScript(a);
     setView('body', { cam: (a.bodyRecipe && a.bodyRecipe.cam) || 'upper' });
     updateCamChips();
-    startCatalogPlay(1);
+    startCatalogPlay(rate || 1);
   } else {
     cat.bodyScript = null;
     setView('face');
     cat.script = null;
-    startCatalogPlay(1);
+    startCatalogPlay(rate || 1);
   }
-  $('panel-catalog').scrollTop = 0;
+  syncClip();
+}
+
+function openCompare() {
+  const a = cat.open;
+  if (!a || !a.playable) return;
+  const sims = (a.similar || []).map((n) => ALL_BY_NUM[n]).filter((s) => s && s.playable);
+  if (!sims.length) return;
+  cat.cmp.on = true; cat.cmp.a = a; cat.cmp.b = sims[0]; cat.cmp.active = 'A'; cat.cmp.auto = false;
+  showCatalogItem(a, cat.rate || 1);
+  renderCmpBox();
+  updateCmpUI();
+}
+
+function closeCompare() {
+  if (!cat.cmp.on) return;
+  const a = cat.cmp.a || cat.open;
+  cat.cmp.on = false; cat.cmp.auto = false; cat.cmp.b = null; cat.cmp.active = 'A';
+  showCatalogItem(a, cat.rate || 1);
+  updateCmpUI();
+}
+
+function setCompareActive(side) {
+  if (!cat.cmp.on) return;
+  const ad = cmpAd(side); if (!ad) return;
+  cat.cmp.active = side; cat.cmp.auto = false;
+  showCatalogItem(ad, cat.rate || 1);
+  renderCmpBox();
+}
+
+function renderCmpBox() {
+  const a = cat.cmp.a, b = cat.cmp.b;
+  if (!a || !b) return;
+  $('d-cmp-a').textContent = 'A #' + a.num + ' ' + a.name;
+  $('d-cmp-b').textContent = 'B #' + b.num + ' ' + b.name;
+  $('d-cmp-a').classList.toggle('on', cat.cmp.active === 'A');
+  $('d-cmp-b').classList.toggle('on', cat.cmp.active === 'B');
+  $('d-cmp-auto').classList.toggle('on', cat.cmp.auto);
+  const opts = $('d-cmp-opts'); opts.innerHTML = '';
+  const sims = (a.similar || []).map((n) => ALL_BY_NUM[n]).filter((s) => s && s.playable);
+  for (const s of sims) {
+    const btn = document.createElement('button');
+    btn.className = 'chip' + (b.num === s.num ? ' on' : '');
+    btn.textContent = '#' + s.num + ' ' + s.name;
+    btn.addEventListener('click', () => {
+      cat.cmp.b = s; cat.cmp.active = 'B'; cat.cmp.auto = false;
+      showCatalogItem(s, cat.rate || 1);
+      renderCmpBox();
+    });
+    opts.appendChild(btn);
+  }
 }
 
 function closeCatalogDetail() {
   $('c-detail').hidden = true;
   $('c-browse').hidden = false;
-  cat.open = null; cat.script = null; cat.bodyScript = null; cat.playing = false;
+  cat.open = null; cat.shown = null; cat.script = null; cat.bodyScript = null; cat.playing = false;
+  cat.cmp.on = false; cat.cmp.a = null; cat.cmp.b = null; cat.cmp.auto = false;
+  hideClip();
+  updateGuide(null, 0);
 }
 
 function catalogStep(dir) {
@@ -1727,29 +2266,29 @@ function catalogStep(dir) {
 function setCatLabel(text) { $('d-replay-label').textContent = text; }
 
 function startCatalogPlay(rate) {
-  const a = cat.open;
-  if (!a) return;
+  const a = cat.shown;
+  if (!a || !a.playable) return;
+  cat.rate = rate;
   if (a.model === 'body') {
     if (!cat.bodyScript) cat.bodyScript = makeBodyCatalogScript(a);
     const sc = cat.bodyScript;
-    cat.t0 = 0; cat.t1 = sc.tStart + sc.dur + 0.85; cat.t = cat.t0; cat.rate = rate; cat.playing = true;
+    cat.t0 = 0; cat.t1 = sc.tStart + sc.dur + 0.85; cat.t = cat.t0; cat.playing = true;
     setCatLabel(rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생');
     updateCatTrack(); updateCatBs();
     return;
   }
-  if (!a.playable) return;
   if (!cat.script) cat.script = makeCatalogScript(a);
   const sc = cat.script;
   cat.t0 = 0;
   cat.t1 = sc.tStart + sc.dur + 0.85;
-  cat.t = cat.t0; cat.rate = rate; cat.playing = true;
+  cat.t = cat.t0; cat.playing = true;
   setCatLabel(rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생');
   updateCatTrack();
   updateCatBs();
 }
 
 function setCatalogPeak() {
-  const a = cat.open;
+  const a = cat.shown;
   if (!a) return;
   if (a.model === 'body' && cat.bodyScript) {
     const sc = cat.bodyScript;
@@ -1768,7 +2307,7 @@ function setCatalogPeak() {
 }
 
 function activeCatScript() {
-  if (cat.open && cat.open.model === 'body') return cat.bodyScript;
+  if (cat.shown && cat.shown.model === 'body') return cat.bodyScript;
   return cat.script;
 }
 
@@ -1783,7 +2322,7 @@ function updateCatTrack() {
 }
 
 function updateCatBs() {
-  const a = cat.open;
+  const a = cat.shown;
   if (a && a.model === 'body') {
     const sc = cat.bodyScript;
     $('d-bs').textContent = sc ? bodyRecipeSummary(sc.recipe) : '';
@@ -1802,12 +2341,27 @@ function updateCatBs() {
   el.textContent = parts.join('  ·  ');
 }
 
+// 비교 모드 '⇄ 자동 교차': 한 신호가 끝나면 다른 신호로 넘어가 이어 재생
+function afterCatCycleEnd() {
+  if (cat.cmp.on && cat.cmp.auto && cat.cmp.b) {
+    const other = cat.cmp.active === 'A' ? 'B' : 'A';
+    cat.cmp.active = other;
+    const ad = cmpAd(other);
+    const rate = cat.rate || 1;
+    showCatalogItem(ad, rate);
+    renderCmpBox();
+    return true;
+  }
+  setCatLabel('재생 끝');
+  return false;
+}
+
 function tickCatalogFace(dt) {
-  if (cat.open && cat.script) {
+  if (cat.shown && cat.shown.model === 'face' && cat.script) {
     const sc = cat.script;
     if (cat.playing) {
       cat.t += dt * cat.rate;
-      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; setCatLabel('재생 끝'); }
+      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; afterCatCycleEnd(); }
       updateCatTrack();
     }
     const pose = evaluateScript(sc, cat.t, W);
@@ -1819,15 +2373,16 @@ function tickCatalogFace(dt) {
 }
 
 function tickCatalogBody(dt) {
-  if (cat.open && cat.open.model === 'body' && cat.bodyScript) {
+  if (cat.shown && cat.shown.model === 'body' && cat.bodyScript) {
     const sc = cat.bodyScript;
     if (cat.playing) {
       cat.t += dt * cat.rate;
-      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; setCatLabel('재생 끝'); }
+      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; if (afterCatCycleEnd()) return; }
       updateCatTrack();
     }
     evaluateBody(sc, cat.t);
     applyBody();
+    updateGuide(sc, cat.t);
   } else {
     tickBodyIdle();
   }
@@ -1838,12 +2393,81 @@ function tickBodyIdle() {
   if (!state.bodyIdle) state.bodyIdle = makeBodyIdle();
   evaluateBody(state.bodyIdle, state.clockTime % 23.0);
   applyBody();
+  updateGuide(null, 0);
 }
 
 function tickFaceIdle() {
   if (!modelReady) return;
   const pose = evaluateScript(state.idle, state.clockTime % 28.9, W);
   applyPose(W, pose);
+}
+
+// ─────────────────────────────────────────────── 실사 클립 (하이브리드: 3D / 실사)
+function updateMediaSeg() {
+  const seg = $('d-mediaseg');
+  for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', (b.dataset.clip === 'real') === !!state.clipOn);
+  const rb = $('r-mediaseg');
+  if (rb) {
+    rb.hidden = !(state.mode === 'quiz' && state.phase === 'reveal' && state.round && state.round.script.kind === 'signal' && state.round.script.signal && state.round.script.signal.clip);
+    for (const b of rb.querySelectorAll('button')) b.classList.toggle('on', (b.dataset.clip === 'real') === !!state.clipOn);
+  }
+  for (const el of document.querySelectorAll('.clip-rate')) {
+    el.hidden = !state.clipOn;
+    el.textContent = state.clipRate === 0.5 ? '0.5× 느리게' : '1×';
+    el.classList.toggle('on', state.clipRate === 0.5);
+  }
+}
+function setClipMode(mode) {
+  state.clipOn = mode === 'real';
+  updateMediaSeg();
+  syncClip();
+}
+function toggleClipRate() {
+  state.clipRate = state.clipRate === 0.5 ? 1 : 0.5;
+  updateMediaSeg();
+  const v = $('clip-video');
+  try { v.playbackRate = state.clipRate; } catch (e) { /* ignore */ }
+}
+function syncClip() {
+  let ad = null;
+  if (state.mode === 'catalog' && cat.shown && cat.shown.clip && state.clipOn) ad = cat.shown;
+  else if (state.mode === 'quiz' && state.phase === 'reveal' && state.clipOn && !quizCmp.on) {
+    const sc = state.round && state.round.script;
+    if (sc && sc.kind === 'signal' && sc.signal && sc.signal.clip) ad = sc.signal;
+  }
+  const v = $('clip-video'), wrap = $('clip-wrap');
+  if (!ad) {
+    wrap.hidden = true;
+    try { v.pause(); } catch (e) { /* ignore */ }
+    return;
+  }
+  if (v.dataset.num !== ad.num) {
+    v.dataset.num = ad.num;
+    v.poster = './' + ad.clip.replace(/\.mp4$/, '.jpg');
+    v.src = './' + ad.clip + '?v=2';
+  }
+  v.loop = true; v.muted = true;
+  try { v.playbackRate = state.clipRate; } catch (e) { /* ignore */ }
+  wrap.hidden = false;
+  layoutClip();
+  const pr = v.play(); if (pr && pr.catch) pr.catch(() => {});
+}
+function layoutClip() {
+  const wrap = $('clip-wrap'); if (!wrap || wrap.hidden) return;
+  const panel = document.querySelector('#panel-' + state.mode);
+  let bottom = 0, right = 0;
+  if (panel && !panel.hidden) {
+    const r = panel.getBoundingClientRect();
+    if (window.innerWidth >= 900) right = Math.max(0, window.innerWidth - r.left + 12);
+    else bottom = Math.max(0, window.innerHeight - r.top + 6);
+  }
+  wrap.style.bottom = bottom + 'px';
+  wrap.style.right = right + 'px';
+  wrap.style.top = window.innerWidth >= 900 ? '46px' : '0px';
+}
+function hideClip() {
+  const wrap = $('clip-wrap'); if (wrap) wrap.hidden = true;
+  const v = $('clip-video'); if (v) { try { v.pause(); } catch (e) { /* ignore */ } }
 }
 
 // ─────────────────────────────────────────────── lab UI (face)
@@ -1960,16 +2584,26 @@ function setMode(m) {
   if (m === 'lab') {
     state.clockTime = 0; updateLabActive();
     setView('face');
+    hideClip();
   } else if (m === 'quiz') {
     updateQuizUI();
     if (state.round) {
-      const sc = state.round.script;
-      if (sc.model === 'body') setView('body', { cam: sc.cam || 'upper' }); else setView('face');
+      if (state.phase === 'reveal' && quizCmp.on) {
+        applyQuizCmpView();
+      } else {
+        const sc = state.round.script;
+        if (sc.model === 'body') setView('body', { cam: sc.cam || 'upper' }); else setView('face');
+      }
     }
+    updateMediaSeg(); syncClip();
   } else if (m === 'catalog') {
-    if (cat.script || (cat.open && cat.open.model === 'body')) {
+    hideClip();
+    const cur = cat.shown || cat.open;
+    if (cur) {
       setCatLabel(cat.playing ? (cat.rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생') : '일시정지');
-      if (cat.open) setView(cat.open.model === 'body' ? 'body' : 'face', cat.open.model === 'body' ? { cam: (cat.open.bodyRecipe && cat.open.bodyRecipe.cam) || 'upper' } : {});
+      setView(cur.model === 'body' ? 'body' : 'face', cur.model === 'body' ? { cam: (cur.bodyRecipe && cur.bodyRecipe.cam) || 'upper' } : {});
+      updateGuideToggleUI();
+      updateMediaSeg(); syncClip();
     }
   }
 }
@@ -1989,10 +2623,26 @@ function wireEvents() {
   $('btn-slow').addEventListener('click', () => startReplay(0.25));
   $('btn-real').addEventListener('click', () => startReplay(1));
   $('btn-peak').addEventListener('click', setReplayPeak);
+  $('r-guide').addEventListener('click', () => { state.guide.on = !state.guide.on; updateGuideToggleUI(); });
+  for (const b of $('r-mediaseg').querySelectorAll('button')) b.addEventListener('click', () => setClipMode(b.dataset.clip));
+  for (const b of document.querySelectorAll('.clip-rate')) b.addEventListener('click', toggleClipRate);
+  $('btn-cmp').addEventListener('click', openQuizCmp);
+  $('r-cmp-close').addEventListener('click', closeQuizCmp);
+  $('r-cmp-mine').addEventListener('click', () => setQuizCmpSide('mine'));
+  $('r-cmp-truth').addEventListener('click', () => setQuizCmpSide('truth'));
+  $('r-cmp-auto').addEventListener('click', () => { if (!quizCmp.on) return; quizCmp.auto = !quizCmp.auto; quizCmp.t = 0; quizCmp.playing = true; updateQuizCmpUI(); });
+  $('btn-review').addEventListener('click', () => {
+    if (!reviewAdapters().length) return;
+    state.opts.scope = 'review'; $('opt-scope').value = 'review';
+    buildPartOptions(); updatePoolNote();
+    if (modelReady) newRound();
+  });
+  $('btn-q-mastery').addEventListener('click', () => { const el = $('q-mastery'); el.hidden = !el.hidden; });
 
   $('q-search').addEventListener('input', renderSheetChoices);
 
   $('opt-scope').addEventListener('change', (e) => {
+    if (e.target.value === 'review' && reviewAdapters().length === 0) { e.target.value = state.opts.scope; updatePoolNote(); return; }
     state.opts.scope = e.target.value;
     buildPartOptions();
     updatePoolNote();
@@ -2033,6 +2683,12 @@ function wireEvents() {
     saveStats();
     updateStatsLine();
   });
+  $('btn-reset-srs').addEventListener('click', () => {
+    state.srs = { items: {} };
+    saveSrs();
+    updateSrsUI();
+    updateSrsTag();
+  });
 
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 150));
@@ -2047,7 +2703,7 @@ function wireEvents() {
     if (e.code === 'Space') {
       e.preventDefault();
       if (state.phase === 'live') onCatch();
-      else if (state.phase === 'reveal' && !state.replay.playing) startReplay(state.replay.rate);
+      else if (state.phase === 'reveal' && !quizCmp.on && !state.replay.playing) startReplay(state.replay.rate);
     } else if (e.key === 'n' || e.key === 'N') {
       if (state.phase === 'live') onNone();
     } else if (e.key === 'Enter') {
@@ -2097,6 +2753,7 @@ function loop() {
       const sc = makeDebugScript(dbgPose.recipe);
       evaluateBody(sc, sc.dur * (dbgPose.frac == null ? 0.5 : dbgPose.frac));
       applyBody();
+      updateGuide(dbgPose.guide ? sc : null, sc.dur * (dbgPose.frac == null ? 0.5 : dbgPose.frac));
     } else if (state.mode === 'quiz') {
       const rv = state.round ? state.round.view : 'face';
       if (rv === view.mode) tickQuiz(dt);
@@ -2113,6 +2770,7 @@ function loop() {
 
 async function boot() {
   loadStats();
+  loadSrs();
   try {
     await loadData();
   } catch (err) {
@@ -2127,7 +2785,8 @@ async function boot() {
   wireEvents();
   renderer.setAnimationLoop(loop);
   window.__mn3d = {
-    state, IDX, SIGNALS, CORE_ADAPT, cat, view,
+    state, IDX, SIGNALS, CORE_ADAPT, cat, view, quizCmp, GUIDE, BODY_ANCHORS, BONES, bodyMeshes, camera, scene,
+    get ALL() { return ALL; },
     get ALL() { return ALL; },
     get counts() { return FACE_DATA ? FACE_DATA.counts : null; },
     get dataTotal() { return ALL.length; },
@@ -2140,12 +2799,61 @@ async function boot() {
     get names() { return NAME_OF.slice(); },
     setView, setBodyCam(preset) { if (view.mode !== 'body') setView('body'); frameBody(preset, true); },
     bodyRecipeSummary,
-    debugPose(recipe, cam, frac) {
-      dbgPose = { recipe, frac: frac == null ? 0.5 : frac };
+    debugPose(recipe, cam, frac, guide) {
+      dbgPose = { recipe, frac: frac == null ? 0.5 : frac, guide: !!guide };
       if (view.mode !== 'body') setView('body', { cam: cam || recipe.cam || 'upper', instant: true });
       else if (cam) frameBody(cam, false);
     },
     clearDebugPose() { dbgPose = null; },
+    // ── 진단용 튜닝 훅: 표면 레이캐스트 · 손끝 관통 측정
+    probeSurface(ys, xs, zFrom) {
+      const rc = new THREE.Raycaster(); const out = [];
+      for (const y of ys) {
+        const row = { y, z: [] };
+        for (const x of xs) {
+          rc.set(new THREE.Vector3(x, y, zFrom == null ? 0.6 : zFrom), new THREE.Vector3(0, 0, -1)); rc.far = 2;
+          const hits = rc.intersectObjects(bodyMeshes, false);
+          row.z.push(hits.length ? +hits[0].point.z.toFixed(4) : null);
+        }
+        out.push(row);
+      }
+      return out;
+    },
+    probeSide(ys, zs, sign) {
+      const rc = new THREE.Raycaster(); const out = [];
+      for (const y of ys) {
+        const row = { y, x: [] };
+        for (const z of zs) {
+          rc.set(new THREE.Vector3(0.6 * sign, y, z), new THREE.Vector3(-sign, 0, 0)); rc.far = 2;
+          const hits = rc.intersectObjects(bodyMeshes, false);
+          row.x.push(hits.length ? +hits[0].point.x.toFixed(4) : null);
+        }
+        out.push(row);
+      }
+      return out;
+    },
+    fingertipGaps() {
+      const dirs = []; const t = (1 + Math.sqrt(5)) / 2;
+      for (const v of [[1, t, 0], [-1, t, 0], [1, -t, 0], [-1, -t, 0], [0, 1, t], [0, -1, t], [0, 1, -t], [0, -1, -t], [t, 0, 1], [-t, 0, 1], [t, 0, -1], [-t, 0, -1]]) { const vv = new THREE.Vector3(...v).normalize(); dirs.push(vv); }
+      const rc = new THREE.Raycaster(); const out = {};
+      for (const side of ['L', 'R']) {
+        for (const fn of ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']) {
+          const b = BONES[(side === 'L' ? 'LeftHand' : 'RightHand') + fn + '4']; if (!b) continue;
+          const p = new THREE.Vector3(); b.getWorldPosition(p);
+          let best = Infinity, outside = true;
+          for (const d of dirs) {
+            rc.set(p, d); rc.far = 0.25;
+            const hits = rc.intersectObjects(bodyMeshes, false);
+            if (!hits.length) continue;
+            const h = hits[0];
+            if (h.distance < best) { best = h.distance; outside = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld).dot(d) < 0 : true; }
+          }
+          out[side + fn] = { p: p.toArray().map((v) => +v.toFixed(3)), gap: best === Infinity ? null : +(outside ? best : -best).toFixed(4) };
+        }
+      }
+      return out;
+    },
+    anchorWorldPos(name) { const v = new THREE.Vector3(); const r = anchorWorld(name, v); return r ? r.toArray().map((x) => +x.toFixed(4)) : null; },,
     get bodyInfo() {
       return {
         ready: bodyReady, bones: Object.keys(BONES), boneCount: Object.keys(BONES).length,

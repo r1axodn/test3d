@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="theme-color" content="#0e100f">
-<title>미세표정 3D · 관찰 훈련 · 407 도감</title>
-<link rel="stylesheet" href="./styles.css?v=7">
+<title>미세표정·바디 3D · 관찰 훈련 · 407 도감</title>
+<link rel="stylesheet" href="./styles.css?v=8">
 <script>
   window.__errs = [];
   window.addEventListener('error', function (e) { window.__errs.push('error: ' + (e.message || e.error)); });
@@ -21,7 +21,7 @@
 <canvas id="gl" aria-label="3D 모델"></canvas>
 
 <header class="top">
-  <div class="brand"><span class="mark"></span><span>미세표정 3D</span><span class="tag">407</span></div>
+  <div class="brand"><span class="mark"></span><span>미세표정·바디 3D</span><span class="tag">407</span></div>
   <nav class="tabs" role="tablist" aria-label="모드">
     <button id="tab-quiz" class="tab on" role="tab" aria-selected="true">훈련</button>
     <button id="tab-catalog" class="tab" role="tab" aria-selected="false">도감</button>
@@ -67,16 +67,30 @@
     <div id="r-meta" class="r-meta"></div>
     <p id="r-hint" class="hint"></p>
     <div id="r-mine" class="mine" hidden></div>
+    <div id="r-srs" class="mini srs-tag" hidden></div>
+    <div id="r-guide-tag" class="guide-tag" hidden></div>
     <div id="r-values" class="values"></div>
     <div class="replay-row">
       <span class="mini" id="r-replay-label">0.25× 슬로우 리플레이</span>
-      <div class="track small"><i id="r-track-fill"></i><b id="r-track-mark"></b></div>
+      <div class="track small" id="r-track"><i id="r-track-fill"></i><b id="r-track-mark"></b></div>
     </div>
     <div class="actions small wrap">
       <button id="btn-slow" class="btn ghost">0.25× 다시</button>
       <button id="btn-real" class="btn ghost">1× 다시</button>
       <button id="btn-peak" class="btn ghost">피크 순간</button>
       <button id="btn-next" class="btn primary">다음 라운드</button>
+      <button id="btn-cmp" class="btn ghost" hidden>내 선택 ↔ 정답 비교</button>
+      <button id="r-guide" class="chip" hidden>가이드 ON</button>
+      <div class="seg" id="r-mediaseg" hidden><button data-clip="3d" class="on">3D</button><button data-clip="real">실사</button></div>
+      <button class="chip clip-rate" hidden>1×</button>
+    </div>
+    <div id="r-cmp" class="cmp-box" hidden>
+      <div class="row"><span class="mini">내 선택 ↔ 정답 교차 비교</span><button id="r-cmp-close" class="link">끝내기</button></div>
+      <div class="cmp-seg">
+        <button id="r-cmp-mine" class="cmp-btn">내 선택</button>
+        <button id="r-cmp-truth" class="cmp-btn">정답</button>
+        <button id="r-cmp-auto" class="cmp-btn">⇄ 자동</button>
+      </div>
     </div>
   </div>
 
@@ -88,12 +102,18 @@
         <option value="partial">얼굴 부분 포함</option>
         <option value="body">전신 3D 전체</option>
         <option value="all">얼굴+전신 전체</option>
+        <option value="review">오답 복습 (0)</option>
       </select>
     </label>
     <label class="opt">부위
       <select id="opt-part" class="sel"><option value="전체">전체</option></select>
     </label>
   </div>
+  <div class="srs-row">
+    <button id="btn-review" class="btn ghost srs-btn">오답 복습 <span id="review-n">0</span></button>
+    <button id="btn-q-mastery" class="link">부위별 숙련도 ▾</button>
+  </div>
+  <div id="q-mastery" class="mbars" hidden></div>
 
   <div class="opts">
     <label class="opt">강도 <input id="opt-int" type="range" min="0.18" max="0.50" step="0.01" value="0.30"><output id="opt-int-out">0.30</output></label>
@@ -109,6 +129,7 @@
   <div id="c-browse">
     <div class="row status-row"><span class="status">도감</span><span id="c-count" class="stats"></span></div>
     <p id="c-stats" class="c-stats"></p>
+    <details id="c-mastery" class="mastery"><summary>부위별 숙련도 · 오답 복습 <b id="c-review-n">0</b></summary><div id="c-mastery-bars" class="mbars"></div></details>
     <input id="c-search" class="search" type="search" autocomplete="off" placeholder="번호·이름 검색 (예: 034, 눈썹)">
     <div id="c-parts" class="chips"></div>
     <div id="c-status" class="seg wrap"></div>
@@ -121,6 +142,7 @@
     <div id="d-meta" class="d-meta"></div>
     <p id="d-sum" class="hint"></p>
     <p id="d-note" class="d-note" hidden></p>
+    <p id="d-tip" class="d-tip" hidden></p>
     <div id="d-msg" class="d-msg" hidden></div>
     <div id="d-play" hidden>
       <div class="replay-row">
@@ -131,10 +153,26 @@
         <button id="d-play1" class="btn ghost">1× 재생</button>
         <button id="d-play025" class="btn ghost">0.25× 슬로우</button>
         <button id="d-peak" class="btn ghost">피크 고정</button>
+        <div class="seg" id="d-mediaseg" hidden><button data-clip="3d" class="on">3D</button><button data-clip="real">실사</button></div>
+        <button id="d-clip-rate" class="chip clip-rate" hidden>1×</button>
+      </div>
+      <div class="guide-row">
+        <span id="d-guide-tag" class="guide-tag" hidden></span>
+        <button id="d-guide" class="chip on">가이드 ON</button>
       </div>
       <div id="d-cams" class="chips cams" hidden></div>
       <div class="d-bs-head mini" id="d-bs-head">적용 블렌드셰이프</div>
       <div id="d-bs" class="values"></div>
+      <div id="d-cmp-box" class="cmp-box" hidden>
+        <div class="row"><span class="mini">비슷한 신호 1:1 비교</span><button id="d-cmp-close" class="link">끝내기</button></div>
+        <div class="cmp-seg">
+          <button id="d-cmp-a" class="cmp-btn on">A</button>
+          <button id="d-cmp-b" class="cmp-btn">B</button>
+          <button id="d-cmp-auto" class="cmp-btn">⇄ 자동 교차</button>
+        </div>
+        <div id="d-cmp-opts" class="chips cmp-opts"></div>
+      </div>
+      <button id="d-cmp-open" class="btn ghost cmp-open">비슷한 신호와 비교</button>
     </div>
     <div class="actions small wrap nav-row">
       <button id="d-prev" class="btn ghost">← 이전</button>
@@ -156,20 +194,25 @@
   <p class="note">ARKit 52개 블렌드셰이프 · 표시 값 = 슬라이더 × 강도 · <button class="link info-open">자세히</button></p>
 </section>
 
+<div id="clip-wrap" hidden><video id="clip-video" muted loop playsinline preload="metadata" aria-label="실사 클립"></video></div>
+
 <div id="info" class="modal" hidden>
   <div class="modal-in" role="dialog" aria-modal="true" aria-label="안내">
-    <h2>이 프로토타입에 대해</h2>
+    <h2>이 앱에 대해</h2>
     <p>실제 사람 얼굴을 스캔한 반실사 3D 두상(Face Cap 제공, three.js 예제 모델)과 <strong>전신 3D 뼈대 리그</strong>(three.js 예제 Xbot, Mixamo 스켈레톤)를 Three.js WebGL로 렌더링합니다. 얼굴은 ARKit 블렌드셰이프 52종, 전신은 목·어깨·팔·손가락(5지)·척추·골반·다리·발가락까지 본 회전·관절 IK로 자세를 만듭니다.</p>
-    <p><strong>407 도감</strong> — 《FBI 관찰의 기술》의 407개 비언어 신호를 번호·짧은 신호명·부위·한 줄 요약으로 정리하고, <strong>얼굴 3D 81 + 얼굴 부분 44 + 전신 3D 179 + 전신 부분 57 + 추가 요소 필요 46 = 407</strong>로 정직하게 나눴습니다. 부분 구현 항목은 무엇이 빠지는지 각 항목에 적어 두었고, 추가 요소 필요 항목은 억지 재생 없이 이유만 안내합니다.</p>
-    <p><strong>보기 전환</strong> — 상단 왼쪽 <code>얼굴 / 전신</code> 버튼으로 두 모델을 오갑니다. 도감에서 항목을 누르면 그 항목의 모델(얼굴·전신)과 카메라 프리셋으로 자동 전환됩니다. 전신 보기는 전신·상반신·손·얼굴 접촉·하체·발 프리셋이 있고 자유 회전·줌도 됩니다.</p>
-    <p><strong>솔직한 한계</strong> — 얼굴 모델에는 머리카락·소품·소리가 없고 동공 크기·홍조·땀·눈물·정맥은 표현하지 못합니다. 전신 뼈대는 사람 스캔이 아닌 단순 로봇 마네킹(Xbot)이라 피부·체모·얼굴 표정·소품(넥타이·목걸이·반지·의자·테이블 등)·상대방이 없고, 손가락은 굵고 접촉이 정확하지 않습니다. 그런 항목은 전신 부분으로 두고 빠진 요소를 적었습니다. 훈련의 강도는 실제보다 크게 과장되어 있으니, 실제 사람에게서는 더 작고 짧게 나타난다고 보고 훈련하세요.</p>
+    <p><strong>407 도감</strong> — 《FBI 관찰의 기술》의 407개 비언어 신호를 번호·짧은 신호명·부위·한 줄 요약으로 정리하고, <strong>얼굴 3D 81 + 얼굴 부분 44 + 전신 3D 179 + 전신 부분 57 + 추가 요소 필요 46 = 407</strong>로 정직하게 나눴습니다. 부분 구현 항목은 무엇이 빠지는지 각 항목에 적어 두었고, 추가 요소 필요 항목은 3D로 불가한 이유와 실제 관찰 팁만 안내합니다.</p>
+    <p><strong>3D 가이드 오버레이</strong> — 로봇 마네킹이 피부 변형을 못 보여 주는 만큼, 실제 닿는 <strong>접촉점(링·핀치 두 점)</strong>과 <strong>움직임 궤적(얇은 선·화살촉·이동점)</strong>을 3D 위에 그립니다. 도감과 훈련 결과에서는 기본 ON, <strong>실전 관찰 중에는 기본 OFF</strong>입니다. 가이드 칩으로 켜고 끌 수 있습니다.</p>
+    <p><strong>1:1 비교 · SRS</strong> — 도감 상세의 <em>비슷한 신호와 비교</em>로 헷갈리는 신호를 A/B·자동 교차 재생하고, 훈련 오답 결과에서는 <em>내 선택 ↔ 정답</em>을 교차 비교합니다. 틀리거나 놓친 신호는 복습 큐(SRS 박스 0~4)에 쌓이고, 오답 범위로 다시 풀 수 있습니다(이 브라우저에만 저장).</p>
+    <p><strong>실사 클립(하이브리드)</strong> — 3D로 구별이 특히 어려운 피부·목 신호 8개(#079 귓불, #168 뺨, #187 아래턱, #206·#209·#211·#212·#213 목)는 직접 생성한 4초짜리 담백한 클로즈업 클립을 <code>실사</code> 탭에서 반복(또는 0.5× 느리게) 재생할 수 있습니다.</p>
+    <p><strong>보기 전환</strong> — 상단 왼쪽 <code>얼굴 / 전신</code> 버튼으로 두 모델을 오갑니다. 전신은 목 클로즈업·손 클로즈업·상반신·손·몸통·얼굴 접촉·전신·하체·발 프리셋과 자유 회전·줌을 지원합니다.</p>
+    <p><strong>솔직한 한계</strong> — 얼굴 모델에는 머리카락·소품·소리가 없고 동공 크기·홍조·땀·눈물·정맥은 표현하지 못합니다. 전신 뼈대는 사람 스캔이 아닌 단순 로봇 마네킹(Xbot)이라 피부·체모·얼굴 표정·소품·상대방이 없고, 손가락은 굵어 접촉이 완전히 정확하지는 않습니다. 실사 클립도 AI가 생성한 것이라 손가락 세부가 실제와 조금 다를 수 있습니다. 훈련의 강도는 실제보다 크게 과장되어 있으니, 실제 사람에게서는 더 작고 짧게 나타난다고 보고 훈련하세요.</p>
     <p><strong>라운드 구조</strong> — 매 라운드 베이스라인(얼굴: 깜빡임 간격·시선·고개 기울기, 전신: 호흡·무게중심·고개 흔들림)을 새로 뽑고, 무작위 시점에 짧은 이탈(또는 노이즈)이 나타납니다. 베이스라인과 다른 점만 골라내는 것이 목표입니다.</p>
-    <p><strong>모델 출처</strong> — 얼굴: three.js 예제 <code>examples/models/gltf/facecap.glb</code> (three.js MIT, 모델 제공 Face Cap · bannaflak.com/face-cap). 전신: three.js 예제 <code>examples/models/gltf/Xbot.glb</code> (three.js r187 저장소, MIT License; 모델 출처 Mixamo — three.js 예제 페이지에 "model from mixamo.com" 크레딧). 67개 조인트(손가락 4관절×5지×2손, 발가락 포함), 파일 크기 2,930,032바이트.</p>
-    <p><button class="link" id="btn-reset-stats">훈련 기록 초기화</button></p>
+    <p><strong>모델 출처</strong> — 얼굴: three.js 예제 <code>examples/models/gltf/facecap.glb</code> (three.js MIT, 모델 제공 Face Cap · bannaflak.com/face-cap). 전신: three.js 예제 <code>examples/models/gltf/Xbot.glb</code> (three.js r187 저장소, MIT License; 모델 출처 Mixamo). 67개 조인트(손가락 4관절×5지×2손, 발가락 포함). 실사 클립은 이 앱을 위해 새로 생성한 자체 제작 영상입니다.</p>
+    <p><button class="link" id="btn-reset-stats">훈련 기록 초기화</button> · <button class="link" id="btn-reset-srs">SRS 복습 기록 초기화</button></p>
     <div class="actions"><button class="btn ghost" id="btn-info-close">닫기</button></div>
   </div>
 </div>
 
-<script type="module" src="./app.js?v=17"></script>
+<script type="module" src="./app.js?v=18"></script>
 </body>
 </html>
