@@ -360,9 +360,9 @@ function initThree() {
 
   const hemi = new THREE.HemisphereLight(0x9fb0c0, 0x16130f, 0.28);
   scene.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff0dd, 2.1);
-  const fill = new THREE.DirectionalLight(0xb9cfe6, 0.5);
-  const rim = new THREE.DirectionalLight(0xd8e4ff, 2.4);
+  const key = new THREE.DirectionalLight(0xfff1de, 2.25);
+  const fill = new THREE.DirectionalLight(0xd9cfc4, 0.5);
+  const rim = new THREE.DirectionalLight(0xdde6f5, 2.1);
   const bounce = new THREE.DirectionalLight(0xffe6d0, 0.25);
   for (const l of [key, fill, rim, bounce]) { scene.add(l); scene.add(l.target); }
 
@@ -704,7 +704,7 @@ function buildLab() {
       const cell = document.createElement('label');
       cell.className = 'sl';
       const top = document.createElement('span');
-      top.className = 'top';
+      top.className = 'head';
       const nm = document.createElement('span'); nm.textContent = name;
       const val = document.createElement('b'); val.textContent = '0.00';
       top.append(nm, val);
