@@ -937,7 +937,9 @@ function bodyRecipeSummary(rc) {
   }
   for (const o of (rc.o || [])) {
     const isM = (o.k === 'hips' || o.k === 'hL' || o.k === 'hR');
-    parts.push('osc ' + o.k + ' ±' + Math.abs(o.amp) + (isM ? 'm' : '°') + ' ×' + o.n + (o.w === 'abs' ? ' (tap)' : ''));
+    const mag = Math.hypot(o.ax[0], o.ax[1], o.ax[2]) * Math.abs(o.amp);
+    const magTxt = isM ? ('±' + f2(mag) + 'm') : ('±' + (Math.round(mag * 10) / 10) + '°');
+    parts.push('osc ' + o.k + ' ' + magTxt + ' ×' + o.n + (o.w === 'abs' ? ' (tap)' : ''));
   }
   parts.push('cam ' + (BODY_CAM_KO[rc.cam] || rc.cam) + ' · dur ' + rc.dur + 's · attack ' + Math.round(rc.atk * 100) + '% · decay ' + Math.round(rc.dec * 100) + '%');
   return parts.join('  ·  ');
