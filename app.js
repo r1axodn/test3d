@@ -23,8 +23,15 @@ function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+function shuffle(arr, rng) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+  }
+  return arr;
+}
 
-// ─────────────────────────────────────────────── signal dictionary (ARKit 52 recipes)
+// ─────────────────────────────────────────────── core 16 signals (ARKit 52 recipes)
 const SIGNALS = [
   { id: 'browInner', name: '눈썹 안쪽 올림', emo: '슬픔 · 불안',
     hint: '양쪽 눈썹 안쪽 끝만 위로 들린다. 슬픔·걱정·불안을 억누를 때 나온다.',
@@ -96,32 +103,111 @@ const LAB_GROUPS = [
   { title: '기타 · 눈동자 · 혀', extra: true, names: ['mouthPucker', 'mouthFunnel', 'mouthLeft', 'mouthRight', 'mouthShrugUpper', 'mouthShrugLower', 'mouthRollUpper', 'mouthRollLower', 'mouthClose', 'eyeLookUp_L', 'eyeLookUp_R', 'eyeLookDown_L', 'eyeLookDown_R', 'eyeLookIn_L', 'eyeLookIn_R', 'eyeLookOut_L', 'eyeLookOut_R', 'tongueOut'] },
 ];
 
+// ─────────────────────────────────────────────── 407 signal catalog (data/signals-407.json)
+const STATUS_KO = { direct: '3D 구현', partial: '부분 구현', needs_extra: '추가 요소 필요', needs_body: '전신 필요' };
+const STATUS_TAG = { direct: '3D 구현', partial: '부분', needs_extra: '추가 요소', needs_body: '전신' };
+const FACE_PARTS = ['머리', '이마', '눈썹', '눈', '귀', '코', '입', '입술', '뺨·턱', '아래턱', '얼굴'];
+
+let FACE_DATA = null;
+let ALL = [];            // every 001~407 item adapted for catalog
+let ALL_BY_NUM = {};
+let ADAPT_POOL = [];     // direct + partial items (playable)
+
+const CORE_ADAPT = SIGNALS.map((sig) => ({
+  key: 'core:' + sig.id, core: sig, num: null, part: '핵심', name: sig.name, emo: sig.emo, hint: sig.hint,
+  status: 'direct', statusKo: '3D 구현', note: '', gain: sig.gain || 1,
+  getRecipe(side) {
+    const bs = typeof sig.recipe === 'function' ? sig.recipe(side) : sig.recipe;
+    return { bs, head: null, gaze: null, gazeHold: false, gazeOsc: null, jawSway: null, blinks: null, osc: null,
+      dur: null, attack: null, decay: null, gain: sig.gain || 1 };
+  },
+}));
+
+function swapKey(k) {
+  if (k.endsWith('_L')) return k.slice(0, -2) + '_R';
+  if (k.endsWith('_R')) return k.slice(0, -2) + '_L';
+  if (k === 'mouthLeft') return 'mouthRight';
+  if (k === 'mouthRight') return 'mouthLeft';
+  if (k === 'jawLeft') return 'jawRight';
+  if (k === 'jawRight') return 'jawLeft';
+  return k;
+}
+
+function prepItemRecipe(it, side) {
+  const r = it.recipe || {};
+  const sw = !!r.side && side === 'R';
+  const bs = {};
+  for (const k of Object.keys(r.bs || {})) bs[sw ? swapKey(k) : k] = r.bs[k];
+  let head = null;
+  if (r.head) {
+    head = { yaw: r.head.yaw || 0, pitch: r.head.pitch || 0, roll: r.head.roll || 0 };
+    if (sw) { head.yaw = -head.yaw; head.roll = -head.roll; }
+  }
+  let gaze = null;
+  if (r.gaze) { gaze = { yaw: r.gaze.yaw || 0, pitch: r.gaze.pitch || 0 }; if (sw) gaze.yaw = -gaze.yaw; }
+  let gazeOsc = null;
+  if (r.gazeOsc) {
+    gazeOsc = { yaw: r.gazeOsc.yaw || 0, pitch: r.gazeOsc.pitch || 0, cycles: r.gazeOsc.cycles || 1 };
+    if (sw) gazeOsc.yaw = -gazeOsc.yaw;
+  }
+  const jawSway = r.jawSway ? { amp: r.jawSway.amp || 0, cycles: r.jawSway.cycles || 1 } : null;
+  const blinks = r.blinks ? Object.assign({ count: 3, dur: 0.1, amp: 1, gap: 0.14 }, r.blinks) : null;
+  const osc = r.osc ? { cycles: r.osc.cycles || 1, depth: r.osc.depth == null ? 1 : r.osc.depth } : null;
+  return { bs, head, gaze, gazeHold: !!r.gazeHold, gazeOsc, jawSway, blinks, osc,
+    dur: r.dur || 0.5, attack: r.attack == null ? null : r.attack, decay: r.decay == null ? null : r.decay, gain: 1 };
+}
+
+function makeAdapt(it) {
+  return {
+    key: 'item:' + it.num, item: it, num: it.num, part: it.part, name: it.title, emo: it.part, hint: it.summary,
+    status: it.status, statusKo: STATUS_KO[it.status], note: it.note || '', gain: 1,
+    getRecipe(side) { return prepItemRecipe(it, side); },
+  };
+}
+
+async function loadData() {
+  const url = './data/signals-407.json?v=6';
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error('signals-407.json HTTP ' + res.status);
+  const data = await res.json();
+  if (!data || !Array.isArray(data.items)) throw new Error('signals-407.json 형식 오류');
+  FACE_DATA = data;
+  ALL = data.items.map(makeAdapt);
+  ALL_BY_NUM = Object.fromEntries(ALL.map((a) => [a.num, a]));
+  ADAPT_POOL = ALL.filter((a) => a.status === 'direct' || a.status === 'partial');
+}
+
 // ─────────────────────────────────────────────── state
 const SKEY = 'mn3d_stats_v1';
 const state = {
   mode: 'quiz',
-  phase: 'live',            // live | sheet | reveal (quiz) / lab
+  phase: 'live',            // live | sheet | reveal (quiz)
   round: null,
   t: 0,
   tapT: null,
   last: null,
   replay: { t: 0, t0: 0, t1: 0, rate: 0.25, playing: false },
-  opts: { intensity: 0.30, noiseRate: 0.25 },
+  opts: { intensity: 0.30, noiseRate: 0.25, scope: 'core', part: '전체' },
   stats: { n: 0, ok: 0, wrong: 0, miss: 0, rtSum: 0, rtN: 0 },
   lab: { intensity: 1.0, values: null, showAll: false },
   idle: null,
   clockTime: 0,
 };
 
+const cat = {
+  open: null, script: null, t: 0, t0: 0, t1: 0, rate: 1, playing: false,
+  filter: { q: '', part: '전체', status: '전체' }, seq: [],
+};
+
 function loadStats() { try { const o = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (o && typeof o.n === 'number') Object.assign(state.stats, o); } catch (e) { /* ignore */ } }
 function saveStats() { try { localStorage.setItem(SKEY, JSON.stringify(state.stats)); } catch (e) { /* ignore */ } }
 
 // ─────────────────────────────────────────────── model / scene globals
-let IDX = {};            // blendshape name → influence index
-let NAME_OF = [];        // index → name
+let IDX = {};
+let NAME_OF = [];
 let N = 0;
-let W = null;            // per-frame weight buffer
-let infl = null;         // morphTargetInfluences
+let W = null;
+let infl = null;
 let eyeL = null, eyeR = null, baseEyeL = null, baseEyeR = null;
 let rig = null, modelRoot = null, modelReady = false;
 let headCenter = new THREE.Vector3(), headSize = new THREE.Vector3();
@@ -131,11 +217,10 @@ let frameCamera = () => {};
 const POSE = { gx: 0, gy: 0, hx: 0, hy: 0, hz: 0 };
 
 // ─────────────────────────────────────────────── script generation
-function envFn(u, dur) {
-  const a = Math.min(0.085, dur * 0.28);
-  const r = Math.min(0.11, dur * 0.32);
+function envU(u, a, r) {
+  if (u <= 0 || u >= 1) return 0;
   if (u < a) return smooth(u / a);
-  if (u > dur - r) return smooth((dur - u) / r);
+  if (u > 1 - r) return smooth((1 - u) / r);
   return 1;
 }
 
@@ -174,7 +259,8 @@ function makeIdleScript() {
   const sc = {
     kind: 'noise', noise: 'nothing', signal: null, side: 'L', weights: [],
     tStart: 999, dur: 0.5, deadline: 999, eblinks: [],
-    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 },
+    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 }, signalHead: null,
+    gazeHold: false, gazeOsc: null, jawSway: null, osc: null, attack: null, decay: null,
     blinks: [], gazeSegs: [], asym: [],
     head: { yaw: (rng() - 0.5) * 2.2, pitch: (rng() - 0.5) * 1.6, roll: (rng() - 0.5) * 1.4 },
     breath: [rng() * TAU, rng() * TAU, rng() * TAU],
@@ -191,25 +277,44 @@ function makeScript(seed, opts) {
   const sc = {
     seed, kind: 'signal', noise: null, signal: null, side: 'L', weights: [],
     tStart, dur: 0.5, deadline: 0, eblinks: [],
-    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 },
+    gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 }, signalHead: null,
+    gazeHold: false, gazeOsc: null, jawSway: null, osc: null, attack: null, decay: null,
     blinks: [], gazeSegs: [], asym: [],
   };
 
   if (!isNoise) {
-    const sig = SIGNALS[Math.floor(rng() * SIGNALS.length)];
+    const sig = opts.pool[Math.floor(rng() * opts.pool.length)];
     const side = rng() < 0.5 ? 'L' : 'R';
-    const recipe = typeof sig.recipe === 'function' ? sig.recipe(side) : sig.recipe;
+    const rc = sig.getRecipe(side);
+    const gain = sig.gain || 1;
     const jit = 0.86 + rng() * 0.28;
-    const amp = clamp(opts.intensity * (sig.gain || 1) * jit, 0.06, 0.95);
+    const amp = clamp(opts.intensity * gain * jit, 0.05, 0.95);
+    const hmul = clamp(opts.intensity * gain * jit * 1.5, 0.05, 1.1);
     const weights = [];
-    for (const name of Object.keys(recipe)) {
+    for (const name of Object.keys(rc.bs)) {
       const idx = IDX[name];
       if (idx === undefined) continue;
-      const w = clamp(recipe[name] * (0.9 + rng() * 0.2), 0, 1) * amp;
-      if (w > 0.004) weights.push([idx, w]);
+      const w = clamp(rc.bs[name] * (0.9 + rng() * 0.2), 0, 1) * amp;
+      if (w > 0.003) weights.push([idx, w]);
     }
     sc.signal = sig; sc.side = side; sc.weights = weights;
-    sc.dur = 0.3 + rng() * 0.5;
+    sc.attack = rc.attack; sc.decay = rc.decay; sc.osc = rc.osc;
+    sc.gazeHold = rc.gazeHold; sc.gazeOsc = rc.gazeOsc;
+    if (rc.gaze) sc.gazeEvt = { yaw: rc.gaze.yaw * hmul, pitch: rc.gaze.pitch * hmul };
+    if (rc.head) sc.signalHead = { yaw: rc.head.yaw * hmul, pitch: rc.head.pitch * hmul, roll: rc.head.roll * hmul };
+    if (rc.jawSway) sc.jawSway = { amp: rc.jawSway.amp * hmul, cycles: rc.jawSway.cycles };
+    let dur;
+    if (rc.dur == null) dur = 0.3 + rng() * 0.5;                    // core 16: as before
+    else dur = clamp(rc.dur, 0.3, 0.8) * (0.9 + rng() * 0.2);       // 407: 0.3~0.8s micro window
+    if (rc.blinks) {
+      const b = rc.blinks;
+      const span = (b.count - 1) * (b.dur + b.gap) + b.dur;
+      sc.eblinks = [];
+      for (let i = 0; i < b.count; i++) sc.eblinks.push({ t: tStart + i * (b.dur + b.gap), dur: b.dur, amp: b.amp });
+      dur = Math.max(dur, span);
+    }
+    sc.dur = dur;
+    sc.deadline = tStart + dur + 2.1;
   } else {
     const r = rng();
     const noise = r < 0.34 ? 'blink' : r < 0.58 ? 'gaze' : r < 0.78 ? 'head' : 'nothing';
@@ -228,10 +333,10 @@ function makeScript(seed, opts) {
     } else {
       sc.dur = 0.5;
     }
+    sc.deadline = sc.tStart + sc.dur + 2.1;
   }
 
   const avoid = [sc.tStart - 0.2, sc.tStart + sc.dur + 0.25];
-  sc.deadline = sc.tStart + sc.dur + 2.1;
   const blinkAvoid = (sc.kind === 'signal' || sc.noise === 'gaze' || sc.noise === 'head') ? avoid : [sc.tStart - 0.1, sc.tStart + 0.95];
   sc.blinks = genBlinkList(rng, blinkAvoid);
   sc.gazeSegs = genGazeSegs(rng, avoid, 30);
@@ -245,12 +350,53 @@ function makeScript(seed, opts) {
   return sc;
 }
 
+function makeCatalogScript(ad) {
+  const seed = ((parseInt(ad.num, 10) * 2654435761) >>> 0);
+  const rng = mulberry32(seed);
+  const rc = ad.getRecipe('L');
+  const INT = 0.55;
+  const amp = clamp(INT, 0.05, 0.95);
+  const hmul = clamp(INT * 1.5, 0.05, 1.1);
+  const weights = [];
+  for (const name of Object.keys(rc.bs)) {
+    const idx = IDX[name];
+    if (idx === undefined) continue;
+    const w = clamp(rc.bs[name] * amp, 0, 1);
+    if (w > 0.002) weights.push([idx, w]);
+  }
+  const tStart = 0.45;
+  const sc = {
+    seed, kind: 'signal', noise: null, signal: ad, side: 'L', weights, tStart, dur: rc.dur, deadline: 0,
+    eblinks: [], gazeEvt: { yaw: 0, pitch: 0 }, headEvt: { yaw: 0, pitch: 0, roll: 0 }, signalHead: null,
+    gazeHold: rc.gazeHold, gazeOsc: rc.gazeOsc, jawSway: rc.jawSway, osc: rc.osc, attack: rc.attack, decay: rc.decay,
+    blinks: [], gazeSegs: [], asym: [], head: { yaw: 0, pitch: 0, roll: 0 }, breath: [rng() * TAU, rng() * TAU, rng() * TAU],
+  };
+  if (rc.gaze) sc.gazeEvt = { yaw: rc.gaze.yaw * hmul, pitch: rc.gaze.pitch * hmul };
+  if (rc.head) sc.signalHead = { yaw: rc.head.yaw * hmul, pitch: rc.head.pitch * hmul, roll: rc.head.roll * hmul };
+  if (rc.jawSway) sc.jawSway = { amp: rc.jawSway.amp * hmul, cycles: rc.jawSway.cycles };
+  if (rc.blinks) {
+    const b = rc.blinks;
+    for (let i = 0; i < b.count; i++) sc.eblinks.push({ t: tStart + i * (b.dur + b.gap), dur: b.dur, amp: b.amp });
+    sc.dur = Math.max(sc.dur, (b.count - 1) * (b.dur + b.gap) + b.dur + 0.25);
+  }
+  const avoid = [tStart - 0.15, tStart + sc.dur + 0.2];
+  sc.blinks = genBlinkList(rng, avoid);
+  sc.gazeSegs = genGazeSegs(rng, avoid, tStart + sc.dur + 1.2);
+  sc.head = { yaw: (rng() - 0.5) * 2.0, pitch: (rng() - 0.5) * 1.4, roll: (rng() - 0.5) * 1.4 };
+  const asymDefs = [['browOuterUp_L', 0.02], ['browOuterUp_R', 0.02], ['mouthSmile_L', 0.02], ['mouthSmile_R', 0.02]];
+  for (const [nm, mx] of asymDefs) {
+    const idx = IDX[nm];
+    if (idx !== undefined) { const v = rng() * mx; if (v > 0.003) sc.asym.push([idx, v]); }
+  }
+  return sc;
+}
+
 // ─────────────────────────────────────────────── deterministic pose evaluation
 function evaluateScript(sc, t, out) {
   out.fill(0);
   for (let i = 0; i < sc.asym.length; i++) out[sc.asym[i][0]] += sc.asym[i][1];
 
-  // blinks (baseline + noise blink event)
+  // blinks: baseline + event bursts (noise blink or signal blink recipe)
   let bl = 0;
   for (let i = 0; i < sc.blinks.length; i++) {
     const b = sc.blinks[i];
@@ -260,14 +406,13 @@ function evaluateScript(sc, t, out) {
       if (e > bl) bl = e;
     }
   }
-  if (sc.kind === 'noise' && sc.noise === 'blink') {
-    for (let i = 0; i < sc.eblinks.length; i++) {
-      const b = sc.eblinks[i];
-      if (t >= b.t && t <= b.t + b.dur) {
-        const u = (t - b.t) / b.dur;
-        const e = u < 0.38 ? smooth(u / 0.38) : smooth((1 - u) / 0.62);
-        if (e > bl) bl = e;
-      }
+  for (let i = 0; i < sc.eblinks.length; i++) {
+    const b = sc.eblinks[i];
+    if (t >= b.t && t <= b.t + b.dur) {
+      const u = (t - b.t) / b.dur;
+      let e = u < 0.38 ? smooth(u / 0.38) : smooth((1 - u) / 0.62);
+      e *= (b.amp == null ? 1 : b.amp);
+      if (e > bl) bl = e;
     }
   }
   bl = clamp(bl, 0, 1);
@@ -275,11 +420,26 @@ function evaluateScript(sc, t, out) {
   if (IDX.eyeBlink_R !== undefined) out[IDX.eyeBlink_R] += bl;
 
   // event envelope
-  let ev = 0;
-  if (t >= sc.tStart && t <= sc.tStart + sc.dur) ev = envFn(t - sc.tStart, sc.dur);
+  let ev = 0, u = 0;
+  if (t >= sc.tStart && t <= sc.tStart + sc.dur) {
+    u = (t - sc.tStart) / sc.dur;
+    const a = sc.attack != null ? clamp(sc.attack, 0.04, 0.45) : Math.min(0.28, 0.085 / sc.dur + 0.03);
+    const r = sc.decay != null ? clamp(sc.decay, 0.04, 0.45) : Math.min(0.32, 0.11 / sc.dur + 0.03);
+    ev = envU(u, a, r);
+  }
 
   if (sc.kind === 'signal') {
-    for (let i = 0; i < sc.weights.length; i++) out[sc.weights[i][0]] += sc.weights[i][1] * ev;
+    let mult = ev;
+    if (sc.osc && ev > 0) {
+      const s = Math.abs(Math.sin(Math.PI * sc.osc.cycles * u));
+      mult = ev * (1 - sc.osc.depth * (1 - s));
+    }
+    for (let i = 0; i < sc.weights.length; i++) out[sc.weights[i][0]] += sc.weights[i][1] * mult;
+    if (sc.jawSway && ev > 0) {
+      const s = Math.sin(TAU * sc.jawSway.cycles * u) * sc.jawSway.amp * ev;
+      if (s > 0) { if (IDX.jawLeft !== undefined) out[IDX.jawLeft] += s; }
+      else if (IDX.jawRight !== undefined) out[IDX.jawRight] += -s;
+    }
   }
 
   // gaze
@@ -296,6 +456,14 @@ function evaluateScript(sc, t, out) {
     }
   }
   if (sc.kind === 'noise' && sc.noise === 'gaze') { gy += sc.gazeEvt.yaw * ev; gp += sc.gazeEvt.pitch * ev; }
+  else if (sc.kind === 'signal' && ev > 0) {
+    if (sc.gazeHold) { gy *= (1 - ev); gp *= (1 - ev); }
+    gy += sc.gazeEvt.yaw * ev; gp += sc.gazeEvt.pitch * ev;
+    if (sc.gazeOsc) {
+      const s = Math.sin(TAU * sc.gazeOsc.cycles * u) * ev;
+      gy += sc.gazeOsc.yaw * s; gp += sc.gazeOsc.pitch * s;
+    }
+  }
 
   // head (degrees)
   const hd = sc.head;
@@ -303,6 +471,7 @@ function evaluateScript(sc, t, out) {
   let hy = hd.yaw + 0.28 * Math.sin(TAU * 0.071 * t + sc.breath[1]);
   let hz = hd.roll + 0.22 * Math.sin(TAU * 0.113 * t + sc.breath[2]);
   if (sc.kind === 'noise' && sc.noise === 'head') { hy += sc.headEvt.yaw * ev; hx += sc.headEvt.pitch * ev; hz += sc.headEvt.roll * ev; }
+  else if (sc.kind === 'signal' && sc.signalHead && ev > 0) { hy += sc.signalHead.yaw * ev; hx += sc.signalHead.pitch * ev; hz += sc.signalHead.roll * ev; }
 
   for (let i = 0; i < out.length; i++) { if (out[i] < 0) out[i] = 0; else if (out[i] > 1) out[i] = 1; }
 
@@ -441,7 +610,6 @@ function initThree() {
       const targetH = (wide ? 0.56 : 0.42) * hh;
       const targetW = (wide ? 0.52 : 0.64) * w;
       const tanHalf = Math.tan(camera.fov * D2R / 2);
-      // bounding box of the scan includes empty margin; these factors calibrate to the visible face
       const effH = headSize.y * 0.60, effW = headSize.x * 0.76;
       const dH = effH * fullH / (2 * tanHalf * targetH);
       const dW = effW * fullH / (2 * tanHalf * targetW);
@@ -493,19 +661,57 @@ function onResize() {
   if (modelReady) frameCamera();
 }
 
-// ─────────────────────────────────────────────── quiz UI
-let _lastStatsClick = 0;
+// ─────────────────────────────────────────────── quiz scope & pool
+function currentPool() {
+  if (state.opts.scope === 'core') return CORE_ADAPT;
+  const st = state.opts.scope === 'direct' ? ['direct'] : ['direct', 'partial'];
+  let p = ADAPT_POOL.filter((a) => st.includes(a.status));
+  if (state.opts.part !== '전체') p = p.filter((a) => a.part === state.opts.part);
+  return p;
+}
 
-function buildChoices() {
-  const wrap = $('q-choices');
-  for (const sig of SIGNALS) {
-    const b = document.createElement('button');
-    b.className = 'choice';
-    b.dataset.id = sig.id;
-    b.textContent = sig.name;
-    b.addEventListener('click', () => resolve(sig.id, false));
-    wrap.appendChild(b);
+function updatePoolNote() {
+  const pool = currentPool();
+  const label = state.opts.scope === 'core' ? '핵심 16종' : (state.opts.scope === 'direct' ? '3D 구현' : '3D+부분 구현');
+  const partTxt = state.opts.part === '전체' ? '' : ` · ${state.opts.part}`;
+  $('q-pool-note').innerHTML = `풀 <b>${pool.length}</b>종 (${label}${partTxt}) · 얼굴 전용 3D 모델 · 전신·손 동작 없음 · <button class="link info-open">자세히</button>`;
+  const btn = $('q-pool-note').querySelector('.info-open');
+  if (btn) btn.addEventListener('click', () => { $('info').hidden = false; });
+}
+
+function buildScopeOptions() {
+  const sel = $('opt-part');
+  for (const p of FACE_PARTS) {
+    const o = document.createElement('option');
+    o.value = p; o.textContent = p;
+    sel.appendChild(o);
   }
+  $('opt-scope').value = state.opts.scope;
+  $('opt-part').value = state.opts.part;
+  updatePoolNote();
+}
+
+// ─────────────────────────────────────────────── quiz UI
+function buildChoiceList(sig, pool, rng) {
+  const core = state.opts.scope === 'core';
+  const maxN = core ? 4 : 8;
+  const same = shuffle(pool.filter((s) => s.key !== sig.key && s.part === sig.part), rng);
+  const others = shuffle(pool.filter((s) => s.key !== sig.key && s.part !== sig.part), rng);
+  const arr = [sig];
+  const target = Math.min(maxN, Math.max(4, Math.min(pool.length, same.length + 1)));
+  for (const s of same) { if (arr.length >= target) break; arr.push(s); }
+  for (const s of others) { if (arr.length >= target || arr.length >= maxN) break; arr.push(s); }
+  if (arr.length < Math.min(4, maxN)) {
+    let fill;
+    if (core) fill = CORE_ADAPT;
+    else {
+      const st = state.opts.scope === 'direct' ? ['direct'] : ['direct', 'partial'];
+      fill = ADAPT_POOL.filter((a) => st.includes(a.status));
+    }
+    fill = shuffle(fill.filter((s) => !arr.some((x) => x.key === s.key)), rng);
+    for (const s of fill) { if (arr.length >= Math.min(4, maxN)) break; arr.push(s); }
+  }
+  return shuffle(arr, rng);
 }
 
 function updateQuizUI() {
@@ -528,14 +734,51 @@ function updateStatsLine() {
 }
 
 function newRound() {
+  const pool = currentPool();
+  if (!pool.length) return;
   const seed = (Math.random() * 0x7fffffff) >>> 0;
-  const script = makeScript(seed, { intensity: state.opts.intensity, noiseRate: state.opts.noiseRate });
-  state.round = { seed, script };
+  const opts = { intensity: state.opts.intensity, noiseRate: state.opts.noiseRate, pool };
+  const script = makeScript(seed, opts);
+  let choices = [];
+  if (script.kind === 'signal') choices = buildChoiceList(script.signal, pool, mulberry32((seed ^ 0x9e3779b9) >>> 0));
+  state.round = { seed, script, pool, choices };
   state.t = 0; state.tapT = null; state.last = null;
   state.phase = 'live';
   $('q-track-fill').style.width = '0%';
   $('q-track-mark').hidden = true;
+  $('q-search').value = '';
+  renderSheetChoices();
   updateQuizUI();
+}
+
+function renderSheetChoices() {
+  const wrap = $('q-choices');
+  const round = state.round;
+  wrap.innerHTML = '';
+  if (!round) return;
+  const q = ($('q-search').value || '').trim().toLowerCase();
+  const isSig = round.script.kind === 'signal';
+  $('q-search').hidden = !(isSig && round.pool.length > round.choices.length);
+  let list;
+  if (q) {
+    list = round.pool.filter((s) => s.name.toLowerCase().includes(q) || (s.num && s.num.includes(q)) || (s.num && ('#' + s.num).includes(q)));
+    if (!list.length) {
+      const d = document.createElement('div');
+      d.className = 'cl-empty'; d.style.gridColumn = '1 / -1'; d.textContent = '검색 결과 없음';
+      wrap.appendChild(d); return;
+    }
+    list = list.slice(0, 24);
+  } else {
+    list = round.choices;
+  }
+  for (const s of list) {
+    const b = document.createElement('button');
+    b.className = 'choice';
+    b.dataset.key = s.key;
+    b.textContent = s.num ? `#${s.num} ${s.name}` : s.name;
+    b.addEventListener('click', () => resolve(s.key, false));
+    wrap.appendChild(b);
+  }
 }
 
 function setTrackLive(frac) {
@@ -546,6 +789,7 @@ function onCatch() {
   if (state.phase !== 'live') return;
   state.tapT = state.t;
   state.phase = 'sheet';
+  renderSheetChoices();
   updateQuizUI();
 }
 
@@ -561,16 +805,24 @@ function onNone() {
   else if (state.phase === 'sheet') resolve('none', false);
 }
 
-function resolve(answerId, timedOut) {
+function labelOfKey(key) {
+  const r = state.round;
+  if (!r) return key;
+  const s = r.choices.find((x) => x.key === key) || r.pool.find((x) => x.key === key) || CORE_ADAPT.find((x) => x.key === key);
+  if (!s) return key;
+  return s.num ? `#${s.num} ${s.name}` : s.name;
+}
+
+function resolve(answerKey, timedOut) {
   if (state.phase !== 'live' && state.phase !== 'sheet') return;
   const sc = state.round.script;
   const rt = state.tapT != null ? state.tapT - sc.tStart : null;
   let verdict;
   if (timedOut) {
     verdict = sc.kind === 'signal' ? 'miss' : 'pass';
-    answerId = null;
+    answerKey = null;
   } else {
-    const correct = sc.kind === 'signal' ? answerId === sc.signal.id : answerId === 'none';
+    const correct = sc.kind === 'signal' ? answerKey === sc.signal.key : answerKey === 'none';
     verdict = correct ? 'hit' : 'wrong';
   }
   const S = state.stats;
@@ -580,7 +832,7 @@ function resolve(answerId, timedOut) {
   else S.miss++;
   if (verdict === 'hit' && rt != null && rt >= 0 && rt <= 4) { S.rtSum += rt; S.rtN++; }
   saveStats();
-  state.last = { verdict, answerId, rt, timedOut };
+  state.last = { verdict, answerKey, rt, timedOut };
   buildResult();
   updateStatsLine();
   startReplay(0.25);
@@ -599,23 +851,51 @@ function buildResult() {
   else if (last.rt != null) rtText = last.rt >= 0 ? `반응 ${last.rt.toFixed(2)}초` : '이탈 전에 누름';
   $('r-rt').textContent = rtText;
 
+  const meta = $('r-meta');
   if (sc.kind === 'signal') {
-    $('r-name').textContent = sc.signal.name;
-    $('r-emo').textContent = sc.signal.emo;
-    $('r-hint').textContent = sc.signal.hint;
+    const sig = sc.signal;
+    $('r-name').textContent = sig.num ? `#${sig.num} ${sig.name}` : sig.name;
+    $('r-emo').textContent = sig.num ? sig.part : sig.emo;
+    meta.innerHTML = '';
+    meta.hidden = false;
+    if (sig.num) {
+      const a = document.createElement('span');
+      a.className = 'p';
+      a.textContent = `#${sig.num} · ${sig.part} · ${sig.statusKo}`;
+      meta.appendChild(a);
+      if (sig.note) {
+        const b = document.createElement('span');
+        b.className = 'miss';
+        b.textContent = (sig.status === 'partial' ? ' · 빠진 요소: ' : ' · ');
+        meta.appendChild(b);
+        const c = document.createElement('span');
+        c.className = 'miss';
+        c.textContent = sig.note;
+        meta.appendChild(c);
+      }
+    } else {
+      meta.textContent = '핵심 16종 · 3D 구현';
+    }
+    $('r-hint').textContent = sig.hint;
     const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
+    if (sc.signalHead) parts.push(`head yaw ${sc.signalHead.yaw.toFixed(1)}° · pitch ${sc.signalHead.pitch.toFixed(1)}° · roll ${sc.signalHead.roll.toFixed(1)}°`);
+    if (sc.gazeEvt.yaw || sc.gazeEvt.pitch) parts.push(`gaze yaw ${sc.gazeEvt.yaw.toFixed(0)}° · pitch ${sc.gazeEvt.pitch.toFixed(0)}°`);
+    if (sc.eblinks.length) parts.push(`blink ×${sc.eblinks.length}`);
+    if (sc.jawSway) parts.push(`jaw sway ×${sc.jawSway.cycles}`);
+    if (sc.osc) parts.push(`osc ×${sc.osc.cycles}`);
     $('r-values').textContent = parts.join('  ·  ');
   } else {
     $('r-name').textContent = '변화 없음';
     $('r-emo').textContent = '노이즈 · ' + NOISE_KO[sc.noise || 'nothing'];
+    meta.hidden = true;
     $('r-hint').textContent = '베이스라인 범위의 움직임(노이즈)입니다. 미세표정 이탈로 보면 안 됩니다.';
     $('r-values').textContent = sc.noise === 'blink' ? 'eyeBlink_L/R 1.00  ·  노이즈(깜빡임)' : '적용된 표정 블렌드셰이프 없음';
   }
 
   const mine = $('r-mine');
-  if (last.answerId == null) mine.textContent = last.timedOut ? '응답 없음' : '';
-  else if (last.answerId === 'none') mine.textContent = '내 선택: 변화 없음';
-  else { const s = SIGNAL_BY_ID[last.answerId]; mine.textContent = '내 선택: ' + (s ? s.name : last.answerId); }
+  if (last.answerKey == null) mine.textContent = last.timedOut ? '응답 없음' : '';
+  else if (last.answerKey === 'none') mine.textContent = '내 선택: 변화 없음';
+  else mine.textContent = '내 선택: ' + labelOfKey(last.answerKey);
   mine.hidden = !mine.textContent || last.verdict === 'hit' || last.verdict === 'pass';
 }
 
@@ -674,6 +954,189 @@ function tickQuiz(dt) {
       setReplayTrack();
     }
     const pose = evaluateScript(sc, rp.t, W);
+    applyPose(W, pose);
+  }
+}
+
+// ─────────────────────────────────────────────── catalog
+function buildCatalogUI() {
+  const c = (FACE_DATA && FACE_DATA.counts) || {};
+  const cs = $('c-stats');
+  cs.innerHTML = `3D 구현 <b>${c.direct || 0}</b> · 부분 <b>${c.partial || 0}</b> · 추가 요소 <b>${c.needs_extra || 0}</b> · 전신 필요 <b>${c.needs_body || 0}</b> · 합계 <b>${ALL.length}</b>`;
+
+  const pw = $('c-parts');
+  pw.innerHTML = '';
+  const parts = ['전체'].concat(FACE_DATA && FACE_DATA.parts ? FACE_DATA.parts : []);
+  for (const p of parts) {
+    const b = document.createElement('button');
+    b.className = 'chip' + (p === cat.filter.part ? ' on' : '');
+    b.textContent = p;
+    b.addEventListener('click', () => {
+      cat.filter.part = p;
+      for (const el of pw.querySelectorAll('.chip')) el.classList.toggle('on', el === b);
+      renderCatalogList();
+    });
+    pw.appendChild(b);
+  }
+
+  const sw = $('c-status');
+  sw.innerHTML = '';
+  const sts = [['전체', '전체'], ['direct', '3D 구현'], ['partial', '부분 구현'], ['needs_extra', '추가 요소 필요'], ['needs_body', '전신 필요']];
+  for (const [v, label] of sts) {
+    const b = document.createElement('button');
+    b.dataset.status = v; b.textContent = label;
+    if (cat.filter.status === v) b.classList.add('on');
+    b.addEventListener('click', () => {
+      cat.filter.status = v;
+      for (const el of sw.querySelectorAll('button')) el.classList.toggle('on', el === b);
+      renderCatalogList();
+    });
+    sw.appendChild(b);
+  }
+
+  $('c-search').addEventListener('input', (e) => { cat.filter.q = e.target.value; renderCatalogList(); });
+  $('d-close').addEventListener('click', closeCatalogDetail);
+  $('d-play1').addEventListener('click', () => startCatalogPlay(1));
+  $('d-play025').addEventListener('click', () => startCatalogPlay(0.25));
+  $('d-peak').addEventListener('click', setCatalogPeak);
+  $('d-prev').addEventListener('click', () => catalogStep(-1));
+  $('d-next').addEventListener('click', () => catalogStep(1));
+  renderCatalogList();
+}
+
+function catalogFiltered() {
+  const q = (cat.filter.q || '').trim().toLowerCase();
+  return ALL.filter((a) => {
+    if (cat.filter.part !== '전체' && a.part !== cat.filter.part) return false;
+    if (cat.filter.status !== '전체' && a.status !== cat.filter.status) return false;
+    if (q && !(a.num.includes(q) || a.name.toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderCatalogList() {
+  const list = catalogFiltered();
+  cat.seq = list;
+  $('c-count').textContent = `${list.length} / ${ALL.length}`;
+  const wrap = $('c-list');
+  wrap.innerHTML = '';
+  if (!list.length) { wrap.innerHTML = '<div class="cl-empty">조건에 맞는 항목이 없습니다</div>'; return; }
+  const frag = document.createDocumentFragment();
+  for (const a of list) {
+    const b = document.createElement('button');
+    b.className = 'cl-row'; b.dataset.num = a.num;
+    const n = document.createElement('span'); n.className = 'cl-num'; n.textContent = '#' + a.num;
+    const t = document.createElement('span'); t.className = 'cl-title'; t.textContent = a.name;
+    const g = document.createElement('span'); g.className = 'cl-tag t-' + a.status; g.textContent = STATUS_TAG[a.status];
+    b.append(n, t, g);
+    b.addEventListener('click', () => openCatalog(a));
+    frag.appendChild(b);
+  }
+  wrap.appendChild(frag);
+}
+
+function openCatalog(a) {
+  cat.open = a;
+  const playable = !!(a.item && a.item.recipe);
+  $('c-browse').hidden = true;
+  $('c-detail').hidden = false;
+  $('d-num').textContent = '#' + a.num;
+  $('d-title').textContent = a.name;
+  $('d-badge').textContent = STATUS_TAG[a.status];
+  $('d-badge').className = 'badge s-' + a.status;
+  $('d-meta').textContent = a.part + ' · ' + a.statusKo;
+  $('d-sum').textContent = a.item.summary;
+  const noteEl = $('d-note');
+  if (a.status === 'partial') { noteEl.hidden = false; noteEl.textContent = '빠진 요소 — ' + a.note; }
+  else { noteEl.hidden = true; noteEl.textContent = ''; }
+  $('d-play').hidden = !playable;
+  $('d-msg').hidden = playable;
+  if (!playable) {
+    $('d-msg').textContent = a.status === 'needs_body'
+      ? '전신 3D 모델이 필요한 항목입니다 — 얼굴 전용 모델로는 억지로 재생하지 않습니다.'
+      : '얼굴 전용 3D 모델로는 재생할 수 없습니다 — ' + a.note;
+    cat.script = null; cat.playing = false;
+  } else {
+    cat.script = null;
+    startCatalogPlay(1);
+  }
+  $('panel-catalog').scrollTop = 0;
+}
+
+function closeCatalogDetail() {
+  $('c-detail').hidden = true;
+  $('c-browse').hidden = false;
+  cat.open = null; cat.script = null; cat.playing = false;
+}
+
+function catalogStep(dir) {
+  if (!cat.open || !cat.seq.length) return;
+  const i = cat.seq.findIndex((x) => x.num === cat.open.num);
+  if (i < 0) return;
+  const j = (i + dir + cat.seq.length) % cat.seq.length;
+  openCatalog(cat.seq[j]);
+}
+
+function setCatLabel(text) { $('d-replay-label').textContent = text; }
+
+function startCatalogPlay(rate) {
+  const a = cat.open;
+  if (!a || !(a.item && a.item.recipe)) return;
+  if (!cat.script) cat.script = makeCatalogScript(a);
+  const sc = cat.script;
+  cat.t0 = 0;
+  cat.t1 = sc.tStart + sc.dur + 0.85;
+  cat.t = cat.t0; cat.rate = rate; cat.playing = true;
+  setCatLabel(rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생');
+  updateCatTrack();
+  updateCatBs();
+}
+
+function setCatalogPeak() {
+  if (!cat.script) return;
+  const sc = cat.script;
+  cat.t = sc.tStart + sc.dur * 0.5;
+  cat.playing = false;
+  setCatLabel('피크 순간 고정');
+  updateCatTrack();
+}
+
+function updateCatTrack() {
+  const sc = cat.script; if (!sc) return;
+  const span = Math.max(0.001, cat.t1 - cat.t0);
+  $('d-track-fill').style.width = (clamp((cat.t - cat.t0) / span, 0, 1) * 100).toFixed(2) + '%';
+  const mark = $('d-track-mark');
+  mark.hidden = false;
+  mark.style.left = (clamp((sc.tStart - cat.t0) / span, 0, 1) * 100).toFixed(2) + '%';
+  mark.style.width = (clamp(sc.dur / span, 0.02, 1) * 100).toFixed(2) + '%';
+}
+
+function updateCatBs() {
+  const sc = cat.script, el = $('d-bs');
+  if (!sc) { el.textContent = ''; return; }
+  const parts = sc.weights.map(([i, w]) => `${NAME_OF[i]} ${f2(w)}`);
+  if (sc.signalHead) parts.push(`head yaw ${sc.signalHead.yaw.toFixed(1)}° · pitch ${sc.signalHead.pitch.toFixed(1)}° · roll ${sc.signalHead.roll.toFixed(1)}°`);
+  if (sc.gazeEvt.yaw || sc.gazeEvt.pitch) parts.push(`gaze yaw ${sc.gazeEvt.yaw.toFixed(0)}° · pitch ${sc.gazeEvt.pitch.toFixed(0)}°`);
+  if (sc.gazeHold) parts.push('gaze 정면 고정');
+  if (sc.gazeOsc) parts.push(`gaze osc ±${Math.abs(sc.gazeOsc.yaw).toFixed(0)}° × ${sc.gazeOsc.cycles}`);
+  if (sc.jawSway) parts.push(`jaw sway ±${sc.jawSway.amp.toFixed(2)} × ${sc.jawSway.cycles}`);
+  if (sc.eblinks.length) parts.push(`blink ×${sc.eblinks.length}`);
+  if (sc.osc) parts.push(`osc ×${sc.osc.cycles}`);
+  el.textContent = parts.join('  ·  ');
+}
+
+function tickCatalog(dt) {
+  if (cat.open && cat.script) {
+    const sc = cat.script;
+    if (cat.playing) {
+      cat.t += dt * cat.rate;
+      if (cat.t >= cat.t1) { cat.t = cat.t1; cat.playing = false; setCatLabel('재생 끝'); }
+      updateCatTrack();
+    }
+    const pose = evaluateScript(sc, cat.t, W);
+    applyPose(W, pose);
+  } else {
+    const pose = evaluateScript(state.idle, state.clockTime % 28.9, W);
     applyPose(W, pose);
   }
 }
@@ -781,17 +1244,22 @@ function tickLab() {
 function setMode(m) {
   state.mode = m;
   $('tab-quiz').classList.toggle('on', m === 'quiz');
+  $('tab-catalog').classList.toggle('on', m === 'catalog');
   $('tab-lab').classList.toggle('on', m === 'lab');
   $('tab-quiz').setAttribute('aria-selected', m === 'quiz' ? 'true' : 'false');
+  $('tab-catalog').setAttribute('aria-selected', m === 'catalog' ? 'true' : 'false');
   $('tab-lab').setAttribute('aria-selected', m === 'lab' ? 'true' : 'false');
   $('panel-quiz').hidden = m !== 'quiz';
+  $('panel-catalog').hidden = m !== 'catalog';
   $('panel-lab').hidden = m !== 'lab';
   if (m === 'lab') { state.clockTime = 0; updateLabActive(); }
-  else updateQuizUI();
+  else if (m === 'quiz') updateQuizUI();
+  else if (m === 'catalog' && cat.script) { setCatLabel(cat.playing ? (cat.rate === 0.25 ? '0.25× 슬로우 재생' : '1× 재생') : '일시정지'); }
 }
 
 function wireEvents() {
   $('tab-quiz').addEventListener('click', () => setMode('quiz'));
+  $('tab-catalog').addEventListener('click', () => setMode('catalog'));
   $('tab-lab').addEventListener('click', () => setMode('lab'));
 
   $('btn-catch').addEventListener('click', onCatch);
@@ -802,6 +1270,11 @@ function wireEvents() {
   $('btn-slow').addEventListener('click', () => startReplay(0.25));
   $('btn-real').addEventListener('click', () => startReplay(1));
   $('btn-peak').addEventListener('click', setReplayPeak);
+
+  $('q-search').addEventListener('input', renderSheetChoices);
+
+  $('opt-scope').addEventListener('change', (e) => { state.opts.scope = e.target.value; updatePoolNote(); if (modelReady) newRound(); });
+  $('opt-part').addEventListener('change', (e) => { state.opts.part = e.target.value; updatePoolNote(); if (modelReady) newRound(); });
 
   $('opt-int').addEventListener('input', (e) => {
     state.opts.intensity = parseFloat(e.target.value);
@@ -842,6 +1315,10 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (state.mode === 'catalog') {
+      if (e.code === 'Space' && cat.script) { e.preventDefault(); if (cat.playing) cat.playing = false; else startCatalogPlay(cat.rate || 1); }
+      return;
+    }
     if (state.mode !== 'quiz') return;
     if (e.code === 'Space') {
       e.preventDefault();
@@ -868,24 +1345,41 @@ function loop() {
 
   if (modelReady && sceneReady) {
     if (state.mode === 'quiz') tickQuiz(dt);
-    else tickLab();
+    else if (state.mode === 'lab') tickLab();
+    else tickCatalog(dt);
     controls.update();
   }
   if (renderer && scene && camera) renderer.render(scene, camera);
 }
 
-function boot() {
+async function boot() {
   loadStats();
-  buildChoices();
+  try {
+    await loadData();
+  } catch (err) {
+    failLoad('신호 데이터를 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
+    console.error(err && err.message ? err.message : err);
+    return;
+  }
+  buildScopeOptions();
+  buildCatalogUI();
   $('opt-int-out').textContent = f2(state.opts.intensity);
   if (!initThree()) return;
   wireEvents();
   renderer.setAnimationLoop(loop);
   window.__mn3d = {
-    state, IDX, SIGNALS,
+    state, IDX, SIGNALS, CORE_ADAPT, cat,
+    get ALL() { return ALL; },
+    get counts() { return FACE_DATA ? FACE_DATA.counts : null; },
+    get dataTotal() { return ALL.length; },
+    openCatalog(num) { const a = ALL_BY_NUM[String(num).padStart(3, '0')]; if (a) openCatalog(a); return a ? a.num : null; },
+    closeCatalogDetail, catalogStep, setMode, newRound, resolve, onCatch, onNone, startReplay, setReplayPeak,
+    setScope(s) { state.opts.scope = s; $('opt-scope').value = s; updatePoolNote(); newRound(); },
+    setPart(p) { state.opts.part = p; $('opt-part').value = p; updatePoolNote(); newRound(); },
+    get poolSize() { return currentPool().length; },
     get N() { return N; },
     get names() { return NAME_OF.slice(); },
-    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null, headSize: [headSize.x, headSize.y, headSize.z], headCenter: [headCenter.x, headCenter.y, headCenter.z], camera: camera ? camera.position.toArray() : null }; },
+    get info() { return { modelReady, errs: window.__errs, renderer: renderer ? renderer.info.render : null, headSize: [headSize.x, headSize.y, headSize.z], headCenter: [headCenter.x, headCenter.y, headCenter.z], camera: camera ? camera.position.toArray() : null, dataTotal: ALL.length, counts: FACE_DATA ? FACE_DATA.counts : null }; },
   };
 }
 
