@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1216">
 <meta name="description" content="실사 인물 얼굴의 미세표정 10종을 초저강도·초단시간으로 flash 훈련하는 관찰 트레이너. 남/녀 고정 모델, 난이도 프리셋, 슬로우 리플레이, SRS 복습.">
-<title>실사 미세표정 트레이너 · test3d v3.0</title>
-<link rel="stylesheet" href="./v3.css?v=2">
+<title>실사 미세표정 트레이너 · test3d v3.1</title>
+<link rel="stylesheet" href="./v3.css?v=3">
+<link rel="stylesheet" href="./face205.css?v=1">
 <script>
   window.__errs = [];
   window.addEventListener('error', function (e) { window.__errs.push('error: ' + (e.message || e.error)); });
@@ -21,11 +22,12 @@
     <div class="brand" aria-label="실사 미세표정 트레이너">
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-name">실사 미세표정</span>
-      <span class="ver">v3.0</span>
+      <span class="ver">v3.1</span>
     </div>
     <nav class="tabs" role="tablist" aria-label="모드">
       <button id="tab-train" class="tab on" role="tab" aria-selected="true" data-tab="train">실사 훈련</button>
       <button id="tab-catalog" class="tab" role="tab" aria-selected="false" data-tab="catalog">실사 도감</button>
+      <button id="tab-face205" class="tab tab-face" role="tab" aria-selected="false" data-tab="face205">얼굴 205</button>
       <a class="tab tab-link" href="./classic.html" title="기존 407 도감 · 3D 얼굴/전신 보조 화면">407 도감 · 3D 보조</a>
     </nav>
   </div>
@@ -142,6 +144,113 @@
     <p class="note cat-note">모든 클립은 고정 기준선 사진에서 AI로 생성한 3초 영상이며, 기준선(0.08초)과 피크 프레임만 정렬해 실시간으로 합성합니다. 훈련 강도와 무관하게 도감은 100% 강도로 보여 줍니다.</p>
   </section>
 
+  <!-- ───────────────── 얼굴 205 ───────────────── -->
+  <section id="view-face205" class="view" aria-label="얼굴 205" hidden>
+    <div class="f205-head">
+      <div>
+        <h2 class="h2">얼굴 205 <span id="f-count" class="f205-count">205개</span></h2>
+        <p class="sub">《FBI 관찰의 기술》 머리~얼굴 205개 신호 · 실시간 캔버스 블렌딩 훈련</p>
+      </div>
+      <span class="f205-sex" title="현재 남성 기준선으로만 제공 중입니다">남성 기준 <small>여성 추가 예정</small></span>
+    </div>
+
+    <div class="f205-filters">
+      <div class="f205-chips" id="f-parts" role="group" aria-label="부위 필터"></div>
+      <label class="f205-search">
+        <span class="sr-only">검색</span>
+        <input id="f-search" type="search" placeholder="번호 또는 키워드 검색 (예: 043, 눈썹, 뺨)" autocomplete="off" enterkeyhint="search">
+      </label>
+    </div>
+
+    <div class="f205-grid">
+      <div class="f205-col-stage">
+        <div class="stage f205-stage" id="f-stagewrap">
+          <canvas id="f-canvas" width="540" height="720" aria-label="얼굴 205 신호 캔버스">브라우저가 캔버스를 지원하지 않습니다.</canvas>
+          <div class="stage-chips">
+            <span id="f-chip-part" class="chip">전체</span>
+            <span id="f-chip-state" class="chip">대기</span>
+          </div>
+          <div id="f-badge" class="f205-badge" hidden><b id="f-badge-num">001</b><span id="f-badge-title">머리 장식</span></div>
+        </div>
+
+        <div id="f-tools" class="tools">
+          <button id="f-replay" class="btn ghost" type="button">다시 재생</button>
+          <button id="f-slow" class="btn ghost" type="button">0.25× 슬로우 리플레이</button>
+          <button id="f-next-sig" class="btn ghost" type="button">다음 신호</button>
+        </div>
+
+        <div class="cmp">
+          <div class="cmp-labels">
+            <span>기준선</span>
+            <span id="f-cmp-val" class="cmp-val">피크 0%</span>
+            <span>피크</span>
+          </div>
+          <input id="f-cmp" type="range" min="0" max="100" step="1" value="0" aria-label="기준선과 피크 비교 슬라이더">
+        </div>
+
+        <div id="f-info" class="f205-info" hidden></div>
+      </div>
+
+      <div class="f205-col-quiz">
+        <div id="f-quiz" class="quiz" aria-live="polite">
+          <div class="qtop">
+            <span id="f-round" class="qround">라운드 1</span>
+            <span id="f-stats" class="qstats">적중 0/0</span>
+          </div>
+          <p id="f-prompt" class="qprompt">관찰 시작을 누르면 기준선 뒤에 205개 신호 중 하나가 한 번 스칩니다. 무엇이 바뀌었는지 맞히세요.</p>
+          <div class="f205-actions">
+            <button id="f-start" class="btn primary" type="button">관찰 시작</button>
+            <button id="f-srs-start" class="btn ghost" type="button">복습 큐 우선 출제 <span id="f-srs-due" class="f205-due">0</span></button>
+          </div>
+          <div id="f-result" class="result" hidden></div>
+          <div id="f-choices" class="choices" hidden></div>
+        </div>
+
+        <div class="setup f205-setup">
+          <div class="field">
+            <span class="flabel">난이도</span>
+            <div class="seg seg-preset" id="f-preset" role="group" aria-label="난이도 프리셋">
+              <button type="button" data-preset="beginner" title="강도 75% · 지속 0.55초">초급<small>75% · 0.55초</small></button>
+              <button type="button" data-preset="mid" title="강도 45% · 지속 0.30초">중급<small>45% · 0.30초</small></button>
+              <button type="button" data-preset="hard" title="강도 30% · 지속 0.18초">실전<small>30% · 0.18초</small></button>
+              <button type="button" data-preset="hell" title="강도 20% · 지속 0.14초 + 페이크 20%">지옥<small>20% · 0.14초 + 페이크</small></button>
+            </div>
+          </div>
+          <div class="field sliders">
+            <label class="slider-row" for="f-int">
+              <span class="sl-label">강도</span>
+              <input id="f-int" type="range" min="10" max="100" step="1" value="30">
+              <output id="f-out-int" for="f-int">30%</output>
+            </label>
+            <label class="slider-row" for="f-dur">
+              <span class="sl-label">지속</span>
+              <input id="f-dur" type="range" min="10" max="80" step="1" value="18">
+              <output id="f-out-dur" for="f-dur">0.18초</output>
+            </label>
+          </div>
+          <div class="field toggles">
+            <label class="check"><input id="f-fake" type="checkbox"><span>변화 없음(페이크) 라운드 20%</span></label>
+          </div>
+          <div class="setup-foot">
+            <span id="f-srs-note" class="note"></span>
+            <button id="f-reset" class="linkbtn" type="button">기록 초기화</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="f205-cat">
+      <div class="cat-head">
+        <div>
+          <h3 class="h2 f205-h3">신호 도감 <span id="f-cat-count" class="f205-count">205</span></h3>
+          <p class="sub">카드를 누르면 그 신호를 바로 재생하고, 아래에서 퀴즈로도 낼 수 있습니다.</p>
+        </div>
+      </div>
+      <div id="f-grid" class="f205-cards"></div>
+      <p class="note cat-note">고정 남성 기준선 사진에서 AI로 생성한 피크 프레임을 얼굴 특징점에 맞춰 정렬한 뒤 실시간으로 합성합니다. 일부 신호는 정지 화면에 담기 어려워 가장 가까운 시각적 피크로 표현했으며 카드에 표시했습니다.</p>
+    </div>
+  </section>
+
 </main>
 
 <!-- ───────────────── 도감 상세 시트 ───────────────── -->
@@ -174,5 +283,6 @@
 </div>
 
 <script type="module" src="./v3.js?v=2"></script>
+<script type="module" src="./face205.js?v=1"></script>
 </body>
 </html>

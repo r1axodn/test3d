@@ -777,23 +777,32 @@ dCmp.addEventListener('input', () => {
 });
 
 /* ───────── tabs ───────── */
-const viewTrain = $('#view-train'), viewCatalog = $('#view-catalog');
-const tabTrain = $('#tab-train'), tabCatalog = $('#tab-catalog');
+const viewTrain = $('#view-train'), viewCatalog = $('#view-catalog'), viewFace205 = $('#view-face205');
+const tabTrain = $('#tab-train'), tabCatalog = $('#tab-catalog'), tabFace205 = $('#tab-face205');
 
 function setTab(tab) {
   state.tab = tab;
   const isTrain = tab === 'train';
+  const isCatalog = tab === 'catalog';
+  const isFace = tab === 'face205';
   viewTrain.hidden = !isTrain;
-  viewCatalog.hidden = isTrain;
+  viewCatalog.hidden = !isCatalog;
+  if (viewFace205) viewFace205.hidden = !isFace;
   tabTrain.classList.toggle('on', isTrain);
-  tabCatalog.classList.toggle('on', !isTrain);
+  tabCatalog.classList.toggle('on', isCatalog);
   tabTrain.setAttribute('aria-selected', String(isTrain));
-  tabCatalog.setAttribute('aria-selected', String(!isTrain));
-  if (!isTrain) renderCatalog();
+  tabCatalog.setAttribute('aria-selected', String(isCatalog));
+  if (tabFace205) {
+    tabFace205.classList.toggle('on', isFace);
+    tabFace205.setAttribute('aria-selected', String(isFace));
+  }
+  if (isCatalog) renderCatalog();
+  if (isFace) window.dispatchEvent(new CustomEvent('t3d:tab', { detail: 'face205' }));
   window.scrollTo({ top: 0 });
 }
 tabTrain.addEventListener('click', () => setTab('train'));
 tabCatalog.addEventListener('click', () => setTab('catalog'));
+if (tabFace205) tabFace205.addEventListener('click', () => setTab('face205'));
 
 /* ───────── preload ───────── */
 function idlePreload() {
