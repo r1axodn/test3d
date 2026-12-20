@@ -585,6 +585,8 @@ $('#btn-video').addEventListener('click', () => {
     $('#btn-video').textContent = '캔버스로 보기';
   } else {
     hideStageVideo();
+    cmpSlider.value = '0';
+    cmpVal.textContent = '피크 0%';
     drawAt(sctx, r.pair, 0);
   }
 });
