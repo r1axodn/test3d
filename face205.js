@@ -266,30 +266,34 @@ function init() {
   }
 
   /* ───────── browse (catalog select) ───────── */
+  let selToken = 0;
   async function selectCue(num, opts = {}) {
     const c = S.byNum[num];
     if (!c) return;
     cancelAnim();
+    const token = ++selToken;
     S.cur = num; S.curCue = c;
     S.phase = 'loading';
     setStateChip('불러오는 중', '');
     el.chipPart.textContent = c.part;
     renderInfo(c);
     markCard();
+    let imgs;
     try {
-      S.curImg = await ensureCue(num);
+      imgs = await ensureCue(num);
     } catch (e) {
-      setStateChip('오류', '');
+      if (token === selToken) setStateChip('오류', '');
       return;
     }
+    if (token !== selToken) return;  // superseded by a newer selection / round
+    S.curImg = imgs;
     draw(0);
-    if (S.phase !== 'loading') return;  // superseded
     S.phase = 'idle';
     setStateChip('재생 중', 'live');
     if (opts.play !== false) {
       await playBell(1, 0.45, 1);
     }
-    if (S.phase === 'idle') setStateChip('도감', 'ready');
+    if (token === selToken && S.phase === 'idle') setStateChip('도감', 'ready');
   }
 
   /* ───────── quiz rounds ───────── */
@@ -374,6 +378,7 @@ function init() {
     S.roundNo += 1;
     S.round = { num: cue.num, isFake, answered: false, ok: false, choices: null };
     S.phase = 'loading';
+    const token = ++selToken;
     S.cur = cue.num; S.curCue = cue;
     el.result.hidden = true; el.choices.hidden = true; el.choices.innerHTML = '';
     el.badge.hidden = true; el.info.hidden = true;
@@ -383,14 +388,18 @@ function init() {
     setStateChip('준비', '');
     setPrompt('기준선을 준비하는 중…', 'wait');
     markCard();
+    let imgs;
     try {
-      S.curImg = await ensureCue(cue.num);
+      imgs = await ensureCue(cue.num);
     } catch (e) {
-      S.phase = 'idle';
-      setPrompt('이미지를 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.', 'wait');
+      if (token === selToken) {
+        S.phase = 'idle';
+        setPrompt('이미지를 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.', 'wait');
+      }
       return;
     }
-    if (S.phase !== 'loading') return;
+    if (token !== selToken) return;
+    S.curImg = imgs;
     draw(0);
     S.phase = 'wait';
     setStateChip('대기', '');
