@@ -119,3 +119,8 @@
   .f205-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .f205-col-quiz .quiz { min-height: 200px; }
 }
+
+/* ── v3.2 실사 407 (reuses f205 layout; tab accent) ── */
+.tab-real { color: var(--accent-2); }
+.tab-real.on { background: rgba(224, 177, 124, 0.16); color: var(--accent-2); }
+#r-canvas { width: 100%; height: 100%; object-fit: cover; }

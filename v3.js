@@ -777,17 +777,19 @@ dCmp.addEventListener('input', () => {
 });
 
 /* ───────── tabs ───────── */
-const viewTrain = $('#view-train'), viewCatalog = $('#view-catalog'), viewFace205 = $('#view-face205');
-const tabTrain = $('#tab-train'), tabCatalog = $('#tab-catalog'), tabFace205 = $('#tab-face205');
+const viewTrain = $('#view-train'), viewCatalog = $('#view-catalog'), viewFace205 = $('#view-face205'), viewReal407 = $('#view-real407');
+const tabTrain = $('#tab-train'), tabCatalog = $('#tab-catalog'), tabFace205 = $('#tab-face205'), tabReal407 = $('#tab-real407');
 
 function setTab(tab) {
   state.tab = tab;
   const isTrain = tab === 'train';
   const isCatalog = tab === 'catalog';
   const isFace = tab === 'face205';
+  const isReal = tab === 'real407';
   viewTrain.hidden = !isTrain;
   viewCatalog.hidden = !isCatalog;
   if (viewFace205) viewFace205.hidden = !isFace;
+  if (viewReal407) viewReal407.hidden = !isReal;
   tabTrain.classList.toggle('on', isTrain);
   tabCatalog.classList.toggle('on', isCatalog);
   tabTrain.setAttribute('aria-selected', String(isTrain));
@@ -796,13 +798,19 @@ function setTab(tab) {
     tabFace205.classList.toggle('on', isFace);
     tabFace205.setAttribute('aria-selected', String(isFace));
   }
+  if (tabReal407) {
+    tabReal407.classList.toggle('on', isReal);
+    tabReal407.setAttribute('aria-selected', String(isReal));
+  }
   if (isCatalog) renderCatalog();
   if (isFace) window.dispatchEvent(new CustomEvent('t3d:tab', { detail: 'face205' }));
+  if (isReal) window.dispatchEvent(new CustomEvent('t3d:tab', { detail: 'real407' }));
   window.scrollTo({ top: 0 });
 }
 tabTrain.addEventListener('click', () => setTab('train'));
 tabCatalog.addEventListener('click', () => setTab('catalog'));
 if (tabFace205) tabFace205.addEventListener('click', () => setTab('face205'));
+if (tabReal407) tabReal407.addEventListener('click', () => setTab('real407'));
 
 /* ───────── preload ───────── */
 function idlePreload() {
