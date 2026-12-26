@@ -12,7 +12,7 @@
 - **검색·실시간 `<canvas>` 블렌딩·난이도 프리셋(초급/중급/실전/지옥)·강도·지속 슬라이더·`0.25×` 슬로우 리플레이·기준선 ⇄ 피크 비교 슬라이더·같은 부위 4지선다 퀴즈·페이크 라운드·SRS(`t3d_real407_srs_v1`)** — `얼굴 205` 탭과 동일한 엔진.
 - **기준선 6종**(신호에 맞는 프레이밍을 자동 선택): 상반신(`upper`, 69) · 손 근접(`hands`, 60) · 앉은 전신(`seat`, 40) · 선 전신(`full`, 16) · 무릎 아래 발(`feet`, 10) · 앉은 발(`seatfeet`, 7). 모두 같은 남성·같은 차콜 티·같은 슬레이트 스튜디오에서 생성.
 - **`한계` 배지**: 전신 202개 중 **91개**(소품·상대방·피부 반응·닥살 등 58개 + 움직임이 핵심인 정지 프레임 33개) + 얼굴 82개 = 총 **173개**에 `한계` 표시와 설명 문구.
-- **자산**: `assets/v3/body202/base_{upper,full,seat,hands,feet,seatfeet}.webp` + `m206.webp`~`m407.webp` (카드에서 `m{번호}`) — 540×720 WebP q85, 208파일 ≈ 3.0MB(2.96MiB, 평균 14.6KB). `assets/v3/face205/`(206파일 ≈ 3.37MiB)와 합쳐 약 6.3MiB.
+- **자산**: `assets/v3/body202/base_{upper,full,seat,hands,feet,seatfeet}.webp` + `m206.webp`~`m407.webp` (카드에서 `m{번호}`) — 540×720 WebP q85, 208파일 3,207,764 bytes ≈ 3.06MiB (평균 15.1KB). `assets/v3/face205/`(206파일 ≈ 3.37MiB)와 합쳐 약 6.4MiB.
 - **정렬**: 생성 프레임은 스튜디오 배경·카메라가 기준선과 같은 프레임(배경 모서리 템플릿 매칭 0px 이동)이라 전역 이동은 적용하지 않았고, 작은 보정(≤1.7px)만 SIFT로 적용했습니다. 자세·팔이 크게 바뀌는 신호는 기준선⇄피크 전환 중 팔 윤곽이 자연스럽게 겹쳐 보입니다(예: #386, #387).
 - **민감 항목 표현**: #356–359(가랑기 부위)는 옷을 입은 상태의 정면 전신 자세로만, #255–256(전안 상처)은 상처 없이 팔을 가리는 자세로만 임상적으로 표현했습니다.
 
@@ -76,7 +76,7 @@
 - `classic.html` · `app.js` · `styles.css` — v2.0 3D·407 도감
 - `assets/v3/{sex}_{id}_base.webp` · `{sex}_{id}_peak.webp` · `{sex}_{id}.mp4` — 20클립 × 3파일 (총 4.9MB)
 - `assets/v3/face205/male_base.webp` · `male_{001..205}.webp` — 얼굴 205 피크 프레임 (총 3.5MB)
-- `assets/v3/body202/base_{upper,full,seat,hands,feet,seatfeet}.webp` · `m{206..407}.webp` — 전신 202 피크 프레임 (총 2.96MiB)
+- `assets/v3/body202/base_{upper,full,seat,hands,feet,seatfeet}.webp` · `m{206..407}.webp` — 전신 202 피크 프레임 (총 3.06MiB)
 - `data/signals-407.json` — 407 도감 데이터 (v2.0)
 - `vendor/` — three.js r187 (MIT)
 - `qa/mobile.html` — 390×844 iframe QA
